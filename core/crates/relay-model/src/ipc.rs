@@ -1,0 +1,206 @@
+//! Messages between the desktop GUI and the core over the local named pipe.
+//!
+//! Every frame is a `u32` little-endian length followed by one JSON object.
+//! The GUI sends [`IpcRequest`]s; the core answers each with an
+//! [`IpcResponse`] carrying the same `id`, and pushes [`IpcEvent`]s at any time.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::Library;
+
+/// Largest IPC frame payload accepted, in bytes.
+pub const MAX_FRAME: usize = 1024 * 1024;
+
+/// Base name of the pipe; the user's SID is appended (`RelayDeck.Core.<SID>`).
+pub const PIPE_BASE_NAME: &str = "RelayDeck.Core";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpcRequest {
+    pub id: u64,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpcResponse {
+    pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpcEvent {
+    pub event: String,
+    #[serde(default)]
+    pub data: Value,
+}
+
+pub mod methods {
+    pub const GET_STATE: &str = "getState";
+    pub const GET_SUPPORTED_KEYS: &str = "getSupportedKeys";
+    pub const SAVE_LIBRARY: &str = "saveLibrary";
+    pub const TEST_BUTTON: &str = "testButton";
+    pub const START_PAIRING: &str = "startPairing";
+    pub const CANCEL_PAIRING: &str = "cancelPairing";
+    pub const REMOVE_DEVICE: &str = "removeDevice";
+    pub const RENAME_SERVER: &str = "renameServer";
+}
+
+pub mod events {
+    pub const LIBRARY_CHANGED: &str = "libraryChanged";
+    pub const DEVICES_CHANGED: &str = "devicesChanged";
+    pub const PAIRING_COMPLETED: &str = "pairingCompleted";
+    pub const PAIRING_CLOSED: &str = "pairingClosed";
+    pub const SERVER_CHANGED: &str = "serverChanged";
+    pub const AUDIO_CHANGED: &str = "audioChanged";
+}
+
+/// Result of `getState`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateSnapshot {
+    pub library: Library,
+    pub devices: Vec<DeviceInfo>,
+    pub server: ServerInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing: Option<PairingInfo>,
+    pub audio: AudioStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerInfo {
+    pub id: Uuid,
+    pub name: String,
+    pub port: u16,
+    /// SHA-256 of the TLS certificate, uppercase hex.
+    pub thumbprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfo {
+    pub id: Uuid,
+    pub name: String,
+    pub platform: String,
+    /// Unix milliseconds.
+    pub paired_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<u64>,
+    pub connected: bool,
+}
+
+/// Result of `startPairing`, and part of `getState` while a window is open.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingInfo {
+    /// `XXXX-XXXX-XXXX-XXXX`.
+    pub code: String,
+    /// `relaydeck://pair?...` URI to render as a QR code.
+    pub qr_payload: String,
+    /// Unix milliseconds.
+    pub expires_at: u64,
+}
+
+/// Params of `saveLibrary`. `library.version` is ignored; the core assigns it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveLibraryParams {
+    pub library: Library,
+}
+
+/// Params of `testButton`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestButtonParams {
+    pub action: crate::Action,
+}
+
+/// Params of `removeDevice`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveDeviceParams {
+    pub device_id: Uuid,
+}
+
+/// Params of `renameServer`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameServerParams {
+    pub name: String,
+}
+
+/// Whether Voicemeeter can be controlled, and what it offers. Part of
+/// `getState`, and the data of `audioChanged`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioStatus {
+    pub state: AudioState,
+    /// Set while connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition: Option<VmEdition>,
+    /// Input strips, empty unless connected.
+    pub strips: Vec<AudioChannel>,
+    /// Output buses, empty unless connected.
+    pub buses: Vec<AudioChannel>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioState {
+    /// The Voicemeeter remote API (VoicemeeterRemote64.dll) was not found.
+    #[default]
+    NotInstalled,
+    /// Installed, but Voicemeeter is not running.
+    NotRunning,
+    Connected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VmEdition {
+    Standard,
+    Banana,
+    Potato,
+}
+
+impl VmEdition {
+    /// (hardware strips, virtual strips)
+    pub fn strips(self) -> (u8, u8) {
+        match self {
+            VmEdition::Standard => (2, 1),
+            VmEdition::Banana => (3, 2),
+            VmEdition::Potato => (5, 3),
+        }
+    }
+
+    /// (hardware buses A1.., virtual buses B1..)
+    pub fn buses(self) -> (u8, u8) {
+        match self {
+            VmEdition::Standard => (1, 1),
+            VmEdition::Banana => (3, 2),
+            VmEdition::Potato => (5, 3),
+        }
+    }
+}
+
+/// One strip or bus as the desktop editor lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioChannel {
+    pub index: u8,
+    /// Voicemeeter's fixed name, e.g. `Input 1`, `VAIO`, `A1`, `B2`.
+    pub name: String,
+    /// The label the user typed in Voicemeeter, possibly empty.
+    pub label: String,
+    #[serde(rename = "virtual")]
+    pub is_virtual: bool,
+}

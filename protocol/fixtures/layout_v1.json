@@ -1,0 +1,23 @@
+{
+  "version": 7,
+  "rows": 2,
+  "cols": 3,
+  "buttons": [
+    {
+      "id": "6f1c2a3e-1b2c-4d5e-8f90-112233445566",
+      "row": 0,
+      "col": 0,
+      "label": "Task Manager",
+      "color": "#3B82F6",
+      "action": { "type": "hotkey", "modifiers": ["ctrl", "shift"], "key": "Esc" }
+    },
+    {
+      "id": "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d",
+      "row": 1,
+      "col": 2,
+      "label": "Mute",
+      "color": "#EF4444",
+      "action": { "type": "hotkey", "modifiers": [], "key": "VolumeMute" }
+    }
+  ]
+}

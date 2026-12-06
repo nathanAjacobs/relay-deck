@@ -1,1 +1,108 @@
-# relay-deck
+# Relay Deck
+
+A Stream Deck–style controller for Windows. Create controls on your PC, then place and arrange them on your phone like home-screen widgets.
+
+**Controls** are made in the desktop app:
+- **Button:** presses a hotkey, meaning modifiers (Ctrl, Alt, Shift, Win) plus one key. Media and volume keys are included.
+- **Voicemeeter channel strip:** a gain fader for an input strip or output bus, with mute, solo, mono and routing buttons (A1–A5, B1–B3 as your edition has them) and an optional level meter.
+- **Voicemeeter mute:** toggles a strip's or bus's mute.
+- **Voicemeeter level meter:** shows a strip's or bus's level.
+
+Voicemeeter controls stay in sync both ways: moving a slider in the Voicemeeter window moves it on the phone. They need Voicemeeter (Standard, Banana or Potato) running on the PC.
+
+**Widgets** are placed on the phone. Long-press an empty spot or tap the pencil to edit. Then drag widgets on a snap grid, resize them from the corner, add pages, and pick controls from **Add widget**. Each phone has its own arrangement, and the PC stores it.
+
+## Layout of this repository
+
+| Path | What it is |
+|---|---|
+| `core/` | Rust workspace. It builds `relay-deck-core.exe`, the background service that owns the controls and arrangements, pairing, the TLS server, hotkey injection and the Voicemeeter link. |
+| `apps/desktop/` | Flutter Windows app: the control editor and device management. It talks to the core over a named pipe. |
+| `apps/mobile/` | Flutter Android/iOS app: pairs with the PC, and places and runs the widgets. |
+| `packages/relay_protocol/` | Dart package shared by both apps: models, framing, crypto, and the phone-side client. |
+| `protocol/fixtures/` | Golden JSON and crypto vectors. Both the Rust and the Dart tests check against them. |
+| `docs/protocol.md` | IPC and network protocol, pairing and security model. |
+
+## Requirements
+
+- Windows 10 or 11
+- Rust (stable)
+- Flutter 3.50+ with the Windows desktop toolchain (Visual Studio C++ workload)
+- For the phone app: the Android SDK. iOS builds need a Mac.
+
+## Build and run
+
+1. Build the core. The desktop build copies it next to the GUI.
+
+   ```powershell
+   cd core; cargo build --release
+   ```
+
+2. Run the desktop app. It starts the core if it isn't running.
+
+   ```powershell
+   cd apps/desktop; flutter run -d windows
+   ```
+
+3. Run the phone app on a device on the same Wi-Fi network.
+
+   ```powershell
+   cd apps/mobile; flutter run
+   ```
+
+4. Pair the phone. On the PC, go to **Devices → Pair a phone**. On the phone, choose **Scan QR code**, or **Enter code** and type the code the PC shows.
+
+5. Add controls on the PC under **Controls** and **Save** (Ctrl+S). On the phone, long-press an empty spot, tap **Add widget**, and place them.
+
+**About the core process:**
+- It shows a tray icon. **Quit Relay Deck** stops it.
+- `relay-deck-core --no-tray` runs it in a console instead.
+- Its data is in `%APPDATA%\RelayDeck`. Set `RELAYDECK_DATA_DIR` to use another folder.
+- Its logs are in `%LOCALAPPDATA%\RelayDeck\logs`.
+- Windows Firewall may ask to allow it on private networks the first time it runs. Allow it, or phones can't connect.
+
+## Windows installer
+
+Builds `dist\RelayDeck-Setup-<version>.exe` (version from `apps/desktop/pubspec.yaml`). Needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`).
+
+```powershell
+.\installer\windows\build.ps1
+```
+
+- It builds the core and the desktop app in release mode. `-SkipBuild` reuses the existing builds and `-Version 1.2.0` overrides the version.
+- The installer bundles the Visual C++ runtime, so the target PC needs nothing else.
+- It installs for the current user by default, with no admin prompt. Choosing all users installs to Program Files and adds a private-network firewall rule for the core.
+- An option, on by default, starts the core at sign-in.
+- Uninstalling keeps `%APPDATA%\RelayDeck`, so paired phones survive a reinstall.
+
+## Tests
+
+```powershell
+cd core; cargo test --workspace; cargo clippy --workspace --all-targets -- -D warnings
+```
+
+```powershell
+cd packages/relay_protocol; dart test
+```
+
+```powershell
+cd apps/desktop; flutter test
+```
+
+```powershell
+cd apps/mobile; flutter test
+```
+
+**End-to-end against the real core on this PC.** This tool acts as a phone: it pairs, syncs the library and its arrangement, saves an arrangement, and presses a harmless F24 button. Then it unpairs and restores the library.
+
+```powershell
+cd apps/desktop; dart run tool/phone_e2e.dart
+```
+
+## Known limitations
+
+- Voicemeeter controls cover gain, mute, solo, mono, routing and level meters. They don't cover EQ, effects or other strip settings. Strips and buses beyond index 7 can't be targeted.
+- Voicemeeter must be installed with its standard installer, because the core finds `VoicemeeterRemote64.dll` through its uninstall registry entry.
+- Hotkeys can't reach elevated (administrator) windows unless the core runs elevated.
+- The phone app pairs with one PC at a time.
+- The core starts at sign-in only when installed with the installer's startup option.

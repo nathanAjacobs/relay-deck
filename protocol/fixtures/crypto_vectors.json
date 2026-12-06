@@ -1,0 +1,9 @@
+{
+  "_comment": "Inputs: code ABCDEFGHJKMNPQRS, clientNonce 32x0x01, serverNonce 32x0x02, deviceSecret 32x0x03, deviceId 'device-1', thumbprint below.",
+  "code": "ABCDEFGHJKMNPQRS",
+  "thumbprint": "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF",
+  "pairingId": "C55C9443E3CF8DA6",
+  "serverProof": "MLKV3BUHRvUaKxDyPF1gavy3ibrtdnH2wcQSDWysbD0=",
+  "clientProof": "lGAZxK+gQWdJxVNeJRf9gTFBQXXj0roeAFVM62BRHeY=",
+  "authMac": "9FSY3XNpSE35lBcEQwAa14Rb25DD6MHh0m/Z+BjGyKk="
+}

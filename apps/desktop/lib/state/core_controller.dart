@@ -1,0 +1,262 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:relay_protocol/relay_protocol.dart';
+
+import '../ipc/core_client.dart';
+
+/// The part of [CoreClient] the controller uses, so tests can fake it.
+abstract interface class CoreApi {
+  Future<dynamic> call(String method, [Object? params]);
+  Stream<IpcEvent> get events;
+  Future<void> get done;
+  Future<void> close();
+}
+
+class _ClientApi implements CoreApi {
+  _ClientApi(this.client);
+  final CoreClient client;
+  @override
+  Future<dynamic> call(String method, [Object? params]) => client.call(method, params);
+  @override
+  Stream<IpcEvent> get events => client.events;
+  @override
+  Future<void> get done => client.done;
+  @override
+  Future<void> close() => client.close();
+}
+
+Future<CoreApi> connectToCore() async => _ClientApi(await CoreClient.connect());
+
+enum CoreStatus { connecting, connected, disconnected }
+
+sealed class PairingEvent {}
+
+class PairingSucceeded extends PairingEvent {
+  PairingSucceeded(this.deviceName);
+  final String deviceName;
+}
+
+class PairingEnded extends PairingEvent {}
+
+const defaultButtonColors = [
+  '#3B82F6', '#6366F1', '#8B5CF6', '#EC4899', '#EF4444',
+  '#F97316', '#EAB308', '#22C55E', '#14B8A6', '#6B7280',
+];
+
+/// App state: connection to the core, the saved control library and the editor's draft.
+class CoreController extends ChangeNotifier {
+  CoreController({Future<CoreApi> Function() connect = connectToCore}) : _connect = connect; // ignore: prefer_initializing_formals
+
+  final Future<CoreApi> Function() _connect;
+  CoreApi? _api;
+  StreamSubscription<IpcEvent>? _eventSub;
+  bool _disposed = false;
+
+  CoreStatus status = CoreStatus.connecting;
+  String? connectionError;
+
+  ServerInfo? server;
+  List<DeviceInfo> devices = const [];
+  PairingInfo? pairing;
+  List<KeyInfo> keys = const [];
+  AudioStatus audio = AudioStatus.notInstalled;
+
+  ControlLibrary saved = ControlLibrary.empty;
+  ControlLibrary draft = ControlLibrary.empty;
+  String? selectedId;
+
+  final _pairingEvents = StreamController<PairingEvent>.broadcast();
+  Stream<PairingEvent> get pairingEvents => _pairingEvents.stream;
+
+  bool get dirty => _libraryKey(saved) != _libraryKey(draft);
+
+  DeckControl? get selected => selectedId == null ? null : draft.control(selectedId!);
+
+  static String _libraryKey(ControlLibrary l) => jsonEncode(l.copyWith(version: 0).toJson());
+
+  // ------------------------------------------------------------ connection
+
+  /// Connects (starting the core if needed) and keeps reconnecting.
+  Future<void> start() async {
+    while (!_disposed) {
+      _set(() {
+        status = CoreStatus.connecting;
+      });
+      try {
+        final api = await _connect();
+        if (_disposed) {
+          await api.close();
+          return;
+        }
+        _api = api;
+        _eventSub = api.events.listen(_onEvent);
+        await _refresh();
+        _set(() {
+          status = CoreStatus.connected;
+          connectionError = null;
+        });
+        await api.done;
+      } catch (e) {
+        connectionError = '$e';
+      }
+      await _eventSub?.cancel();
+      _api = null;
+      if (_disposed) return;
+      _set(() {
+        status = CoreStatus.disconnected;
+        pairing = null;
+      });
+      await Future<void>.delayed(const Duration(seconds: 2));
+    }
+  }
+
+  Future<dynamic> _call(String method, [Object? params]) {
+    final api = _api;
+    if (api == null) return Future.error(CoreException('Not connected to the Relay Deck core'));
+    return api.call(method, params);
+  }
+
+  Future<void> _refresh() async {
+    final state = StateSnapshot.fromJson(await _call(IpcMethods.getState) as Map<String, dynamic>);
+    final keyList = (await _call(IpcMethods.getSupportedKeys) as Map<String, dynamic>)['keys'] as List;
+    _set(() {
+      final hadEdits = dirty;
+      server = state.server;
+      devices = state.devices;
+      pairing = state.pairing;
+      keys = [for (final k in keyList) KeyInfo.fromJson(k as Map<String, dynamic>)];
+      audio = state.audio;
+      saved = state.library;
+      if (!hadEdits) draft = state.library;
+    });
+  }
+
+  void _onEvent(IpcEvent e) {
+    final data = e.data;
+    switch (e.event) {
+      case IpcEvents.libraryChanged:
+        final library = ControlLibrary.fromJson((data as Map<String, dynamic>)['library'] as Map<String, dynamic>);
+        _set(() {
+          final hadEdits = dirty;
+          saved = library;
+          if (!hadEdits) draft = library;
+        });
+      case IpcEvents.audioChanged:
+        _set(() => audio = AudioStatus.fromJson(data as Map<String, dynamic>));
+      case IpcEvents.devicesChanged:
+        _set(() {
+          devices = [
+            for (final d in (data as Map<String, dynamic>)['devices'] as List) DeviceInfo.fromJson(d as Map<String, dynamic>),
+          ];
+        });
+      case IpcEvents.pairingCompleted:
+        _pairingEvents.add(PairingSucceeded((data as Map<String, dynamic>)['name'] as String));
+      case IpcEvents.pairingClosed:
+        _set(() => pairing = null);
+        _pairingEvents.add(PairingEnded());
+      case IpcEvents.serverChanged:
+        _set(() => server = ServerInfo.fromJson(data as Map<String, dynamic>));
+    }
+  }
+
+  void _set(VoidCallback change) {
+    change();
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _eventSub?.cancel();
+    _api?.close();
+    _pairingEvents.close();
+    super.dispose();
+  }
+
+  // ------------------------------------------------------------ editing
+
+  void select(String? id) => _set(() => selectedId = id);
+
+  void _edit(ControlLibrary library) => _set(() => draft = library);
+
+  /// A label for a new Voicemeeter control: the strip's or bus's name as
+  /// Voicemeeter shows it, if it is running.
+  String defaultLabel(ControlKind kind) => switch (kind) {
+    ButtonKind() => 'New button',
+    VmKind(:final target) => () {
+      final channel = audio.channel(target);
+      final name = channel == null ? '$target' : (channel.label.isEmpty ? channel.name : channel.label);
+      return switch (kind) {
+        VmMuteKind() => '$name mute',
+        _ => name,
+      };
+    }(),
+  };
+
+  DeckControl addControl(ControlKind kind) {
+    final control = DeckControl(
+      id: newUuid(),
+      label: defaultLabel(kind),
+      color: switch (kind) {
+        VmMuteKind() => '#EF4444',
+        _ => defaultButtonColors[draft.controls.length % defaultButtonColors.length],
+      },
+      kind: kind,
+    );
+    _edit(draft.copyWith(controls: [...draft.controls, control]));
+    select(control.id);
+    return control;
+  }
+
+  void updateControl(DeckControl control) =>
+      _edit(draft.copyWith(controls: [for (final c in draft.controls) c.id == control.id ? control : c]));
+
+  void deleteControl(String id) {
+    _edit(draft.copyWith(controls: draft.controls.where((c) => c.id != id).toList()));
+    if (selectedId == id) select(null);
+  }
+
+  /// Moves a control within the list (the order phones see in their drawer).
+  /// [newIndex] is its position after the move.
+  void moveControl(int oldIndex, int newIndex) {
+    final list = [...draft.controls];
+    final c = list.removeAt(oldIndex);
+    list.insert(newIndex, c);
+    _edit(draft.copyWith(controls: list));
+  }
+
+  void revert() => _set(() {
+    draft = saved;
+    if (selected == null) selectedId = null;
+  });
+
+  Future<void> save() async {
+    final result = await _call(IpcMethods.saveLibrary, {'library': draft.toJson()}) as Map<String, dynamic>;
+    final library = ControlLibrary.fromJson(result['library'] as Map<String, dynamic>);
+    _set(() {
+      saved = library;
+      draft = library;
+    });
+  }
+
+  Future<void> test(ButtonAction action) => _call(IpcMethods.testButton, {'action': action.toJson()});
+
+  // ------------------------------------------------------------ devices
+
+  Future<PairingInfo> startPairing() async {
+    final info = PairingInfo.fromJson(await _call(IpcMethods.startPairing) as Map<String, dynamic>);
+    _set(() => pairing = info);
+    return info;
+  }
+
+  Future<void> cancelPairing() async {
+    await _call(IpcMethods.cancelPairing);
+    _set(() => pairing = null);
+  }
+
+  Future<void> removeDevice(String id) => _call(IpcMethods.removeDevice, {'deviceId': id});
+
+  Future<void> renameServer(String name) => _call(IpcMethods.renameServer, {'name': name});
+}

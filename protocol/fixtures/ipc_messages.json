@@ -1,0 +1,40 @@
+{
+  "requests": [
+    { "id": 1, "method": "getState", "params": null },
+    { "id": 2, "method": "saveLibrary", "params": { "library": { "version": 0, "controls": [] } } },
+    { "id": 3, "method": "testButton", "params": { "action": { "type": "hotkey", "modifiers": ["win"], "key": "D" } } },
+    { "id": 4, "method": "removeDevice", "params": { "deviceId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" } }
+  ],
+  "responses": [
+    { "id": 1, "result": {
+        "library": { "version": 3, "controls": [] },
+        "devices": [ { "id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "name": "Pixel 9", "platform": "android", "pairedAt": 1764900000000, "lastSeen": 1764900500000, "connected": true } ],
+        "server": { "id": "11111111-2222-4333-8444-555555555555", "name": "Desk PC", "port": 47130, "thumbprint": "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF" },
+        "pairing": { "code": "ABCD-EFGH-JKMN-PQRS", "qrPayload": "relaydeck://pair?v=1&h=192.168.1.2&p=47130&fp=00&c=ABCD-EFGH-JKMN-PQRS&n=Desk%20PC", "expiresAt": 1764900300000 },
+        "audio": {
+          "state": "connected",
+          "edition": "banana",
+          "strips": [
+            { "index": 0, "name": "Input 1", "label": "Mic", "virtual": false },
+            { "index": 1, "name": "Input 2", "label": "", "virtual": false },
+            { "index": 2, "name": "Input 3", "label": "", "virtual": false },
+            { "index": 3, "name": "VAIO", "label": "Desktop", "virtual": true },
+            { "index": 4, "name": "AUX", "label": "", "virtual": true }
+          ],
+          "buses": [
+            { "index": 0, "name": "A1", "label": "", "virtual": false },
+            { "index": 1, "name": "A2", "label": "", "virtual": false },
+            { "index": 2, "name": "A3", "label": "Speakers", "virtual": false },
+            { "index": 3, "name": "B1", "label": "", "virtual": true },
+            { "index": 4, "name": "B2", "label": "", "virtual": true }
+          ]
+        }
+    } },
+    { "id": 9, "error": "unknown method \"bogus\"" }
+  ],
+  "events": [
+    { "event": "pairingCompleted", "data": { "deviceId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "name": "Pixel 9" } },
+    { "event": "pairingClosed", "data": null },
+    { "event": "audioChanged", "data": { "state": "notRunning", "strips": [], "buses": [] } }
+  ]
+}

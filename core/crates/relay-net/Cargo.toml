@@ -1,0 +1,26 @@
+[package]
+name = "relay-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+relay-model.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+base64.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+ring.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+mdns-sd = "0.13"
+if-addrs = "0.13"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

@@ -1,0 +1,160 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:collection/collection.dart';
+import 'package:relay_protocol/relay_protocol.dart';
+import 'package:test/test.dart';
+
+dynamic fixture(String name) => jsonDecode(File('../../protocol/fixtures/$name').readAsStringSync());
+
+const deep = DeepCollectionEquality();
+
+void main() {
+  group('fixtures round-trip', () {
+    test('library', () {
+      final json = fixture('library.json') as Map<String, dynamic>;
+      final library = ControlLibrary.fromJson(json);
+      expect(deep.equals(library.toJson(), json), isTrue);
+      expect(library.controls.first.kind.describe(), 'Ctrl + Shift + Esc');
+      expect([for (final c in library.controls) c.kind.describe()].skip(1), ['Strip 1 channel strip', 'Strip 1 mute', 'Bus 3 level']);
+      expect([for (final c in library.controls) c.hasMeter], [false, true, false, true]);
+    });
+
+    test('arrangement', () {
+      final json = fixture('arrangement.json') as Map<String, dynamic>;
+      final a = Arrangement.fromJson(json);
+      expect(deep.equals(a.toJson(), json), isTrue);
+      expect(a.pageOf('aaaaaaaa-0000-4000-8000-000000000004'), 1);
+    });
+
+    test('net messages', () {
+      for (final m in fixture('net_messages.json') as List) {
+        final msg = NetMessage.fromJson(m as Map<String, dynamic>);
+        expect(msg.type, m['type']);
+        expect(deep.equals(msg.toJson(), m), isTrue, reason: '${msg.toJson()} != $m');
+      }
+    });
+
+    test('ipc state snapshot', () {
+      final f = fixture('ipc_messages.json') as Map<String, dynamic>;
+      final result = (f['responses'] as List).first['result'] as Map<String, dynamic>;
+      final snap = StateSnapshot.fromJson(result);
+      expect(deep.equals(snap.toJson(), result), isTrue);
+      expect(snap.devices.single.connected, isTrue);
+      expect(snap.audio.edition, VmEdition.banana);
+      expect(snap.audio.channel(const VmTarget.bus(2))?.display, 'A3 · Speakers');
+      expect(snap.audio.channel(const VmTarget.bus(5)), isNull);
+      final events = f['events'] as List;
+      final audio = AudioStatus.fromJson((events.last as Map)['data'] as Map<String, dynamic>);
+      expect(audio.state, AudioState.notRunning);
+    });
+  });
+
+  group('arrangement editing', () {
+    DeckControl control(ControlKind kind) => DeckControl(id: newUuid(), label: 'x', color: '#000000', kind: kind);
+    const button = ButtonKind(HotkeyAction(key: 'A'));
+    const fader = VmGainKind(VmTarget.strip(0));
+
+    test('place fills pages row by row and adds a page when full', () {
+      var a = const Arrangement(version: 1, cols: 2, rows: 3, pages: [ArrangementPage()]);
+      for (var i = 0; i < 4; i++) {
+        a = a.place(control(button))!.$1;
+      }
+      expect([for (final w in a.pages[0].widgets) (w.col, w.row)], [(0, 0), (1, 0), (0, 1), (1, 1)]);
+      final (withFader, page) = a.place(control(fader))!;
+      expect(page, 1, reason: 'a 1x3 fader no longer fits on page 1');
+      expect(withFader.pages[1].widgets.single.height, 3);
+    });
+
+    test('update refuses overlaps and moves between pages', () {
+      var a = const Arrangement(version: 1, cols: 3, rows: 3, pages: [ArrangementPage(), ArrangementPage()]);
+      a = a.place(control(button))!.$1;
+      a = a.place(control(fader))!.$1;
+      final first = a.pages[0].widgets[0];
+      final tall = a.pages[0].widgets[1];
+      expect((tall.col, tall.row), (1, 0));
+      expect(a.update(first.copyWith(width: 2)), isNull, reason: 'would cover the fader');
+      expect(a.update(first.copyWith(col: 3)), isNull, reason: 'outside the grid');
+      final moved = a.update(first.copyWith(col: 2, row: 2), toPage: 1)!;
+      expect(moved.pages[0].widgets.map((w) => w.id), [tall.id]);
+      expect(moved.pageOf(first.id), 1);
+      expect(moved.remove(first.id).pageOf(first.id), -1);
+    });
+
+    test('resized keeps what fits and re-places the rest', () {
+      var a = const Arrangement(version: 1, cols: 4, rows: 4, pages: [ArrangementPage()]);
+      a = a.place(control(fader))!.$1;
+      final b = a.pages[0].widgets.single.copyWith(col: 2, row: 0);
+      a = a.update(b)!;
+      final small = a.resized(2, 2);
+      final w = small.pages[0].widgets.single;
+      expect((small.cols, small.rows), (2, 2));
+      expect((w.col, w.row, w.width, w.height), (0, 0, 2, 2));
+      expect(a.resized(1, 99).cols, minCols);
+    });
+
+    test('pages and pruning', () {
+      final c = control(button);
+      var a = const Arrangement(version: 1, cols: 2, rows: 2, pages: [ArrangementPage()]).place(c)!.$1;
+      expect(a.removePage(0), isNull, reason: 'keeps one page');
+      a = a.addPage()!;
+      expect(a.removePage(0)!.pages.single.widgets, isEmpty);
+      expect(a.retainControls({}).pages[0].widgets, isEmpty);
+      expect(a.retainControls({c.id}).pages[0].widgets, hasLength(1));
+    });
+  });
+
+  test('crypto matches the Rust vectors', () {
+    final v = fixture('crypto_vectors.json') as Map<String, dynamic>;
+    final code = v['code'] as String;
+    final tp = v['thumbprint'] as String;
+    final cn = List.filled(32, 1);
+    final sn = List.filled(32, 2);
+    expect(pairingId(code), v['pairingId']);
+    expect(base64.encode(pairingProof(code, ProofRole.server, tp, cn, sn)), v['serverProof']);
+    expect(base64.encode(pairingProof(code, ProofRole.client, tp, cn, sn)), v['clientProof']);
+    expect(base64.encode(authMac(List.filled(32, 3), tp, sn, 'device-1')), v['authMac']);
+    final proof = pairingProof(code, ProofRole.server, tp, cn, sn);
+    expect(verifyPairingProof(code, ProofRole.server, tp.toLowerCase(), cn, sn, proof), isTrue);
+    expect(verifyPairingProof(code, ProofRole.client, tp, cn, sn, proof), isFalse);
+  });
+
+  test('uuids', () {
+    final id = newUuid();
+    expect(RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$').hasMatch(id), isTrue);
+    expect(newUuid(), isNot(id));
+  });
+
+  test('pairing codes', () {
+    expect(normalizePairingCode(' abcd-efgh-jkmn-pqrs '), 'ABCDEFGHJKMNPQRS');
+    expect(normalizePairingCode('ABCD-EFGH-JKMN-PQR0'), isNull);
+    expect(formatPairingCode('ABCDEFGHJKMNPQRS'), 'ABCD-EFGH-JKMN-PQRS');
+  });
+
+  test('pair uri', () {
+    final tp = 'AB' * 32;
+    final p = PairUri.tryParse('relaydeck://pair?v=1&h=192.168.1.2,10.0.0.5&p=47130&fp=$tp&c=ABCD-EFGH-JKMN-PQRS&n=My%20PC')!;
+    expect(p.hosts, ['192.168.1.2', '10.0.0.5']);
+    expect(p.port, 47130);
+    expect(p.code, 'ABCDEFGHJKMNPQRS');
+    expect(p.name, 'My PC');
+    expect(PairUri.tryParse('https://example.com'), isNull);
+    expect(PairUri.tryParse('relaydeck://pair?v=1&h=1.2.3.4&p=1&fp=xyz&c=ABCD-EFGH-JKMN-PQRS'), isNull);
+  });
+
+  test('framing splits and joins chunks', () async {
+    final a = encodeFrame({'type': 'ping'});
+    final b = encodeFrame({'type': 'hello', 'libraryVersion': 3});
+    final all = Uint8List.fromList([...a, ...b]);
+    final chunks = [all.sublist(0, 3), all.sublist(3, a.length + 2), all.sublist(a.length + 2)];
+    final out = await const FrameDecoder(maxFrame: maxNetFrame).bind(Stream.fromIterable(chunks)).toList();
+    expect(out, [
+      {'type': 'ping'},
+      {'type': 'hello', 'libraryVersion': 3},
+    ]);
+    final le = encodeFrame({'x': 1}, endian: Endian.little);
+    expect(le.sublist(0, 4), [7, 0, 0, 0]);
+  });
+}

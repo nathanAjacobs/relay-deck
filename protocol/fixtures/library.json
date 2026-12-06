@@ -1,0 +1,29 @@
+{
+  "version": 7,
+  "controls": [
+    {
+      "id": "6f1c2a3e-1b2c-4d5e-8f90-112233445566",
+      "label": "Task Manager",
+      "color": "#3B82F6",
+      "kind": { "type": "button", "action": { "type": "hotkey", "modifiers": ["ctrl", "shift"], "key": "Esc" } }
+    },
+    {
+      "id": "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d",
+      "label": "Mic",
+      "color": "#22C55E",
+      "kind": { "type": "vmGain", "target": { "kind": "strip", "index": 0 }, "meter": true }
+    },
+    {
+      "id": "1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9",
+      "label": "Mic mute",
+      "color": "#EF4444",
+      "kind": { "type": "vmMute", "target": { "kind": "strip", "index": 0 } }
+    },
+    {
+      "id": "2c3d4e5f-6071-4829-93a4-b5c6d7e8f9a0",
+      "label": "Speakers",
+      "color": "#6B7280",
+      "kind": { "type": "vmMeter", "target": { "kind": "bus", "index": 2 } }
+    }
+  ]
+}

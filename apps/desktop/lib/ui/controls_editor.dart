@@ -1,0 +1,207 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+import 'package:relay_protocol/relay_protocol.dart';
+
+import '../state/core_controller.dart';
+import 'control_panel.dart';
+
+/// The control library: everything phones can place. Phones choose where.
+class ControlsEditor extends StatelessWidget {
+  const ControlsEditor({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.watch<CoreController>();
+    return CallbackShortcuts(
+      bindings: {const SingleActivator(LogicalKeyboardKey.keyS, control: true): () => _save(context, c)},
+      child: Focus(
+        autofocus: true,
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                children: [
+                  _Toolbar(controller: c),
+                  const Divider(height: 1),
+                  Expanded(child: _ControlList(controller: c)),
+                ],
+              ),
+            ),
+            const VerticalDivider(width: 1),
+            SizedBox(width: 360, child: ControlPanel(controller: c)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Future<void> _save(BuildContext context, CoreController c) async {
+  if (!c.dirty) return;
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    await c.save();
+    messenger.showSnackBar(const SnackBar(content: Text('Saved and sent to your devices')));
+  } catch (e) {
+    messenger.showSnackBar(SnackBar(content: Text('Could not save: $e')));
+  }
+}
+
+IconData controlIcon(ControlKind kind) => switch (kind) {
+  ButtonKind() => Icons.smart_button,
+  VmGainKind() => Icons.tune,
+  VmMuteKind() => Icons.volume_off,
+  VmMeterKind() => Icons.graphic_eq,
+};
+
+class _Toolbar extends StatelessWidget {
+  const _Toolbar({required this.controller});
+  final CoreController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Controls', style: text.titleMedium),
+                Text('Phones add these from their widget drawer and arrange them.', style: text.bodySmall),
+              ],
+            ),
+          ),
+          if (c.dirty) ...[
+            Tooltip(
+              message: 'Unsaved changes',
+              child: Icon(Icons.edit_note, color: Theme.of(context).colorScheme.tertiary),
+            ),
+            const SizedBox(width: 8),
+            TextButton(onPressed: c.revert, child: const Text('Revert')),
+            const SizedBox(width: 8),
+          ],
+          _AddMenu(controller: c),
+          const SizedBox(width: 8),
+          FilledButton.icon(
+            onPressed: c.dirty ? () => _save(context, c) : null,
+            icon: const Icon(Icons.save),
+            label: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AddMenu extends StatelessWidget {
+  const _AddMenu({required this.controller});
+  final CoreController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final full = c.draft.controls.length >= maxControls;
+    MenuItemButton item(String label, ControlKind kind) => MenuItemButton(
+      leadingIcon: Icon(controlIcon(kind)),
+      onPressed: () => c.addControl(kind),
+      child: Text(label),
+    );
+    return MenuAnchor(
+      menuChildren: [
+        item('Button', const ButtonKind(HotkeyAction(modifiers: [Modifier.ctrl], key: 'C'))),
+        const Divider(),
+        item('Voicemeeter channel strip', const VmGainKind(VmTarget.strip(0))),
+        item('Voicemeeter mute', const VmMuteKind(VmTarget.strip(0))),
+        item('Voicemeeter level meter', const VmMeterKind(VmTarget.bus(0))),
+      ],
+      builder: (context, menu, _) => FilledButton.tonalIcon(
+        onPressed: full ? null : () => menu.isOpen ? menu.close() : menu.open(),
+        icon: const Icon(Icons.add),
+        label: const Text('Add control'),
+      ),
+    );
+  }
+}
+
+class _ControlList extends StatelessWidget {
+  const _ControlList({required this.controller});
+  final CoreController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final controls = controller.draft.controls;
+    if (controls.isEmpty) {
+      return Center(
+        child: Text(
+          'No controls yet. Use "Add control" to create one.',
+          style: TextStyle(color: Theme.of(context).colorScheme.outline),
+        ),
+      );
+    }
+    return ReorderableListView.builder(
+      padding: const EdgeInsets.all(16),
+      itemCount: controls.length,
+      onReorderItem: controller.moveControl,
+      itemBuilder: (context, i) => _ControlTile(
+        key: ValueKey(controls[i].id),
+        control: controls[i],
+        audio: controller.audio,
+        selected: controls[i].id == controller.selectedId,
+        onTap: () => controller.select(controls[i].id),
+      ),
+    );
+  }
+}
+
+class _ControlTile extends StatelessWidget {
+  const _ControlTile({super.key, required this.control, required this.audio, required this.selected, required this.onTap});
+  final DeckControl control;
+  final AudioStatus audio;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Color(control.argb);
+    final onColor = color.computeLuminance() > 0.5 ? Colors.black87 : Colors.white;
+    final kind = control.kind;
+    final channel = kind is VmKind ? audio.channel(kind.target) : null;
+    final missing = kind is VmKind && audio.state == AudioState.connected && channel == null;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8, right: 24),
+      child: Card(
+        margin: EdgeInsets.zero,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: selected ? BorderSide(color: Theme.of(context).colorScheme.primary, width: 2) : BorderSide.none,
+        ),
+        child: ListTile(
+          onTap: onTap,
+          leading: Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(10)),
+            child: Icon(controlIcon(kind), color: onColor),
+          ),
+          title: Text(control.label.isEmpty ? '(no label)' : control.label),
+          subtitle: Text(switch (kind) {
+            VmKind() when channel != null => '${kind.describe()} · ${channel.display}',
+            _ => kind.describe(),
+          }),
+          trailing: missing
+              ? Tooltip(
+                  message: 'This ${audio.edition?.label ?? 'Voicemeeter'} has no ${kind.target}',
+                  child: Icon(Icons.warning_amber, color: Theme.of(context).colorScheme.error),
+                )
+              : null,
+        ),
+      ),
+    );
+  }
+}

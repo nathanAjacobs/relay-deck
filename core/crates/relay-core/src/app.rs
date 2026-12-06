@@ -1,0 +1,436 @@
+//! The core's state, shared by the network server (as its [`Host`]) and the
+//! IPC server (as its [`Handler`]).
+
+use anyhow::Result;
+use relay_input::ActionExecutor;
+use relay_model::arrangement::{DEFAULT_COLS, DEFAULT_ROWS};
+use relay_model::ipc::{
+    events, methods, DeviceInfo, IpcEvent, RemoveDeviceParams, RenameServerParams, SaveLibraryParams, ServerInfo,
+    StateSnapshot, TestButtonParams,
+};
+use relay_model::library::{GAIN_MAX_DB, GAIN_MIN_DB};
+use relay_model::wire::ControlValues;
+use relay_model::{keys, Arrangement, ControlKind, Library, VmParam};
+use relay_net::{Host, NetConfig, NetEvent, NetHandle, PressError};
+use relay_voicemeeter::{strip_params, Binding, Remote, VmEvent, Voicemeeter, Watch};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use tokio::sync::{broadcast, mpsc};
+use uuid::Uuid;
+
+use crate::store::{self, ArrangementsFile, DeviceRecord, DevicesFile, Settings};
+
+pub struct App {
+    dir: PathBuf,
+    library: RwLock<Library>,
+    arrangements: Mutex<ArrangementsFile>,
+    devices: Mutex<Vec<DeviceRecord>>,
+    settings: Mutex<Settings>,
+    executor: Arc<dyn ActionExecutor>,
+    vm: Voicemeeter,
+    net: OnceLock<NetHandle>,
+    ipc_events: broadcast::Sender<IpcEvent>,
+}
+
+/// What Voicemeeter must keep in sync for `library`.
+fn watch_for(library: &Library) -> Watch {
+    let mut watch = Watch::default();
+    for c in &library.controls {
+        match c.kind {
+            ControlKind::VmGain { target, meter } => {
+                watch.strips.push((c.id, target));
+                if meter {
+                    watch.meters.push((c.id, target));
+                }
+            }
+            ControlKind::VmMute { target } => watch.values.push((c.id, Binding::new(target, VmParam::Mute))),
+            ControlKind::VmMeter { target } => watch.meters.push((c.id, target)),
+            ControlKind::Button { .. } => {}
+        }
+    }
+    watch
+}
+
+impl App {
+    /// Loads state from `dir`, starts Voicemeeter polling (when `audio` is
+    /// given) and starts the network server.
+    pub async fn start(
+        dir: PathBuf,
+        executor: Arc<dyn ActionExecutor>,
+        audio: Option<Box<dyn Remote>>,
+        advertise: bool,
+    ) -> Result<Arc<Self>> {
+        std::fs::create_dir_all(&dir)?;
+        let settings = Settings::load_or_create(&dir)?;
+        let identity = relay_net::Identity::load_or_create(&dir)?;
+        let devices = store::read_json::<DevicesFile>(&dir.join(store::DEVICES_FILE)).unwrap_or_default().devices;
+        let (library, mut arrangements) = store::load_library(&dir);
+        // Drop arrangements of phones that were unpaired while the core was not running.
+        arrangements.devices.retain(|id, _| devices.iter().any(|d| d.id == *id));
+
+        let (vm_tx, mut vm_rx) = mpsc::unbounded_channel();
+        let vm = Voicemeeter::start(audio, Box::new(move |e| {
+            let _ = vm_tx.send(e);
+        }));
+        vm.set_watch(watch_for(&library));
+
+        let app = Arc::new(Self {
+            library: RwLock::new(library),
+            arrangements: Mutex::new(arrangements),
+            devices: Mutex::new(devices),
+            settings: Mutex::new(settings.clone()),
+            executor,
+            vm,
+            net: OnceLock::new(),
+            ipc_events: broadcast::channel(64).0,
+            dir,
+        });
+
+        let mut config = NetConfig {
+            port: settings.port,
+            server_id: settings.server_id,
+            server_name: settings.server_name.clone(),
+            advertise,
+        };
+        let net = match NetHandle::start(config.clone(), identity.clone(), app.clone()).await {
+            Ok(n) => n,
+            Err(e) if config.port != 0 => {
+                tracing::warn!("{e:#}; falling back to a random port (phones will find it over mDNS)");
+                config.port = 0;
+                NetHandle::start(config, identity, app.clone()).await?
+            }
+            Err(e) => return Err(e),
+        };
+        tracing::info!("listening for phones on port {} (certificate {})", net.port(), net.thumbprint());
+        let _ = app.net.set(net.clone());
+
+        // Forward network events to GUI clients.
+        let forward = app.clone();
+        let mut rx = net.subscribe();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(event) => forward.on_net_event(event),
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+
+        // Forward Voicemeeter changes to phones and GUI clients.
+        let forward = app.clone();
+        tokio::spawn(async move {
+            while let Some(event) = vm_rx.recv().await {
+                match event {
+                    VmEvent::Status(status) => forward.emit(events::AUDIO_CHANGED, json!(status)),
+                    VmEvent::Values { available, values } => forward.net().push_control_state(available, &values),
+                    VmEvent::Meters(levels) => forward.net().push_meters(&levels),
+                }
+            }
+        });
+        Ok(app)
+    }
+
+    pub fn net(&self) -> &NetHandle {
+        self.net.get().expect("network started")
+    }
+
+    pub fn ipc_events(&self) -> broadcast::Sender<IpcEvent> {
+        self.ipc_events.clone()
+    }
+
+    pub fn shutdown(&self) {
+        if let Some(net) = self.net.get() {
+            net.shutdown();
+        }
+        self.vm.shutdown();
+    }
+
+    fn emit(&self, event: &str, data: Value) {
+        let _ = self.ipc_events.send(IpcEvent { event: event.to_string(), data });
+    }
+
+    fn on_net_event(&self, event: NetEvent) {
+        match event {
+            NetEvent::PairingCompleted { device_id, name } => {
+                self.emit(events::PAIRING_COMPLETED, json!({ "deviceId": device_id, "name": name }));
+                self.emit_devices();
+            }
+            NetEvent::PairingClosed => self.emit(events::PAIRING_CLOSED, Value::Null),
+            NetEvent::DeviceConnected(_) | NetEvent::DeviceDisconnected(_) => self.emit_devices(),
+        }
+    }
+
+    fn device_infos(&self) -> Vec<DeviceInfo> {
+        let connected = self.net.get().map(|n| n.connected_devices()).unwrap_or_default();
+        self.devices.lock().unwrap().iter().map(|d| d.info(connected.contains(&d.id))).collect()
+    }
+
+    fn emit_devices(&self) {
+        self.emit(events::DEVICES_CHANGED, json!({ "devices": self.device_infos() }));
+    }
+
+    fn save_devices(&self, devices: &[DeviceRecord]) -> Result<()> {
+        store::write_json(&self.dir.join(store::DEVICES_FILE), &DevicesFile { devices: devices.to_vec() })
+    }
+
+    fn save_arrangements(&self, arrangements: &ArrangementsFile) -> Result<(), String> {
+        store::write_json(&self.dir.join(store::ARRANGEMENTS_FILE), arrangements).map_err(|e| format!("{e:#}"))
+    }
+
+    fn server_info(&self) -> ServerInfo {
+        let s = self.settings.lock().unwrap();
+        let net = self.net();
+        ServerInfo { id: s.server_id, name: s.server_name.clone(), port: net.port(), thumbprint: net.thumbprint().to_string() }
+    }
+
+    pub fn snapshot(&self) -> StateSnapshot {
+        StateSnapshot {
+            library: self.library.read().unwrap().clone(),
+            devices: self.device_infos(),
+            server: self.server_info(),
+            pairing: self.net().pairing_info(),
+            audio: self.vm.status(),
+        }
+    }
+
+    /// Validates and stores a new library, assigning the next version, and
+    /// pushes it to every connected phone. Widgets of deleted controls are
+    /// removed from every arrangement.
+    pub fn save_library(&self, mut library: Library) -> Result<Library, String> {
+        library.validate().map_err(|e| e.to_string())?;
+        {
+            let mut current = self.library.write().unwrap();
+            library.version = current.version + 1;
+            store::write_json(&self.dir.join(store::LIBRARY_FILE), &library).map_err(|e| format!("{e:#}"))?;
+            *current = library.clone();
+        }
+        // Phones forget the values of changed controls when the library
+        // arrives, so it must go out before Voicemeeter reports new ones.
+        self.net().push_library(&library);
+        self.vm.set_watch(watch_for(&library));
+
+        let ids = library.ids();
+        let mut pruned = Vec::new();
+        {
+            let mut arrangements = self.arrangements.lock().unwrap();
+            let mut changed = arrangements.template.as_mut().is_some_and(|t| t.retain_controls(&ids));
+            for (device, a) in arrangements.devices.iter_mut() {
+                if a.retain_controls(&ids) {
+                    a.version += 1;
+                    pruned.push((*device, a.clone()));
+                    changed = true;
+                }
+            }
+            if changed {
+                if let Err(e) = self.save_arrangements(&arrangements) {
+                    tracing::warn!("saving arrangements: {e}");
+                }
+            }
+        }
+        for (device, a) in pruned {
+            self.net().push_arrangement(device, &a);
+        }
+
+        self.emit(events::LIBRARY_CHANGED, json!({ "library": library }));
+        Ok(library)
+    }
+
+    pub fn remove_device(&self, device_id: Uuid) -> Result<(), String> {
+        {
+            let mut devices = self.devices.lock().unwrap();
+            let before = devices.len();
+            devices.retain(|d| d.id != device_id);
+            if devices.len() == before {
+                return Err("no such device".into());
+            }
+            self.save_devices(&devices).map_err(|e| format!("{e:#}"))?;
+        }
+        {
+            let mut arrangements = self.arrangements.lock().unwrap();
+            if arrangements.devices.remove(&device_id).is_some() {
+                if let Err(e) = self.save_arrangements(&arrangements) {
+                    tracing::warn!("saving arrangements: {e}");
+                }
+            }
+        }
+        self.net().disconnect_device(device_id);
+        self.emit_devices();
+        Ok(())
+    }
+
+    fn rename_server(&self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 64 {
+            return Err("the name must be 1 to 64 characters".into());
+        }
+        {
+            let mut s = self.settings.lock().unwrap();
+            s.server_name = name.to_string();
+            store::write_json(&self.dir.join(store::SETTINGS_FILE), &*s).map_err(|e| format!("{e:#}"))?;
+        }
+        self.net().set_server_name(name);
+        self.emit(events::SERVER_CHANGED, json!(self.server_info()));
+        Ok(())
+    }
+}
+
+fn params<T: DeserializeOwned>(v: Value) -> Result<T, String> {
+    serde_json::from_value(v).map_err(|e| format!("invalid params: {e}"))
+}
+
+impl relay_ipc::Handler for App {
+    async fn handle(&self, method: String, p: Value) -> Result<Value, String> {
+        match method.as_str() {
+            methods::GET_STATE => Ok(json!(self.snapshot())),
+            methods::GET_SUPPORTED_KEYS => Ok(json!({ "keys": keys::all().collect::<Vec<_>>() })),
+            methods::SAVE_LIBRARY => {
+                let SaveLibraryParams { library } = params(p)?;
+                Ok(json!({ "library": self.save_library(library)? }))
+            }
+            methods::TEST_BUTTON => {
+                let TestButtonParams { action } = params(p)?;
+                let executor = self.executor.clone();
+                tokio::task::spawn_blocking(move || executor.execute(&action))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
+            methods::START_PAIRING => Ok(json!(self.net().open_pairing())),
+            methods::CANCEL_PAIRING => {
+                self.net().close_pairing();
+                Ok(Value::Null)
+            }
+            methods::REMOVE_DEVICE => {
+                let RemoveDeviceParams { device_id } = params(p)?;
+                self.remove_device(device_id)?;
+                Ok(Value::Null)
+            }
+            methods::RENAME_SERVER => {
+                let RenameServerParams { name } = params(p)?;
+                self.rename_server(&name)?;
+                Ok(Value::Null)
+            }
+            other => Err(format!("unknown method \"{other}\"")),
+        }
+    }
+}
+
+impl Host for App {
+    fn library(&self) -> Library {
+        self.library.read().unwrap().clone()
+    }
+
+    fn arrangement(&self, device_id: Uuid) -> Arrangement {
+        let mut arrangements = self.arrangements.lock().unwrap();
+        if let Some(a) = arrangements.devices.get(&device_id) {
+            return a.clone();
+        }
+        let library = self.library.read().unwrap();
+        let mut a = match &arrangements.template {
+            Some(t) => {
+                let mut t = t.clone();
+                t.retain_controls(&library.ids());
+                t
+            }
+            None => Arrangement::auto(&library, DEFAULT_COLS, DEFAULT_ROWS),
+        };
+        a.version = 1;
+        arrangements.devices.insert(device_id, a.clone());
+        if let Err(e) = self.save_arrangements(&arrangements) {
+            tracing::warn!("saving arrangements: {e}");
+        }
+        a
+    }
+
+    fn save_arrangement(&self, device_id: Uuid, mut arrangement: Arrangement) -> Result<Arrangement, String> {
+        arrangement.validate().map_err(|e| e.to_string())?;
+        arrangement.retain_controls(&self.library.read().unwrap().ids());
+        let mut arrangements = self.arrangements.lock().unwrap();
+        let previous = arrangements.devices.get(&device_id).map_or(0, |a| a.version);
+        arrangement.version = previous + 1;
+        let old = arrangements.devices.insert(device_id, arrangement.clone());
+        if let Err(e) = self.save_arrangements(&arrangements) {
+            match old {
+                Some(old) => arrangements.devices.insert(device_id, old),
+                None => arrangements.devices.remove(&device_id),
+            };
+            return Err(e);
+        }
+        Ok(arrangement)
+    }
+
+    fn press(&self, control_id: Uuid, library_version: u64, param: Option<&str>) -> Result<(), PressError> {
+        let kind = {
+            let library = self.library.read().unwrap();
+            if library.version != library_version {
+                return Err(PressError::StaleLibrary);
+            }
+            library.control(control_id).ok_or(PressError::UnknownControl)?.kind.clone()
+        };
+        match (kind, param) {
+            (ControlKind::Button { action }, None) => {
+                self.executor.execute(&action).map_err(|e| PressError::Failed(e.to_string()))
+            }
+            (ControlKind::VmMute { target }, None | Some("mute")) => {
+                self.vm.toggle(Binding::new(target, VmParam::Mute)).map_err(PressError::Failed)
+            }
+            // A channel strip's buttons: only those its edition shows.
+            (ControlKind::VmGain { target, .. }, Some(key)) => {
+                let param = VmParam::parse(key).filter(VmParam::is_toggle).ok_or(PressError::NotPressable)?;
+                let edition = self.vm.status().edition.ok_or_else(|| PressError::Failed("Voicemeeter is not running".into()))?;
+                if !strip_params(edition, target).contains(&param) {
+                    return Err(PressError::NotPressable);
+                }
+                self.vm.toggle(Binding::new(target, param)).map_err(PressError::Failed)
+            }
+            _ => Err(PressError::NotPressable),
+        }
+    }
+
+    fn set_value(&self, control_id: Uuid, value: f64) {
+        let library = self.library.read().unwrap();
+        if let Some(ControlKind::VmGain { target, .. }) = library.control(control_id).map(|c| &c.kind) {
+            self.vm.set(Binding::new(*target, VmParam::Gain), value.clamp(GAIN_MIN_DB, GAIN_MAX_DB) as f32);
+        }
+    }
+
+    fn control_state(&self) -> (bool, ControlValues) {
+        self.vm.values()
+    }
+
+    fn meter_demand(&self, control_ids: HashSet<Uuid>) {
+        self.vm.set_meter_demand(control_ids);
+    }
+
+    fn device_secret(&self, device_id: Uuid) -> Option<Vec<u8>> {
+        self.devices.lock().unwrap().iter().find(|d| d.id == device_id)?.secret()
+    }
+
+    fn register_device(&self, name: &str, platform: &str) -> Result<(Uuid, Vec<u8>)> {
+        let secret = relay_net::crypto::random_bytes::<{ relay_net::crypto::SECRET_SIZE }>().to_vec();
+        let record = DeviceRecord::new(name, platform, &secret)?;
+        let id = record.id;
+        let mut devices = self.devices.lock().unwrap();
+        devices.push(record);
+        if let Err(e) = self.save_devices(&devices) {
+            devices.pop();
+            return Err(e);
+        }
+        Ok((id, secret))
+    }
+
+    fn device_seen(&self, device_id: Uuid) {
+        let mut devices = self.devices.lock().unwrap();
+        if let Some(d) = devices.iter_mut().find(|d| d.id == device_id) {
+            d.last_seen = Some(relay_model::now_millis());
+            if let Err(e) = self.save_devices(&devices) {
+                tracing::warn!("saving devices: {e:#}");
+            }
+        }
+    }
+}

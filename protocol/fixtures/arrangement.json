@@ -1,0 +1,19 @@
+{
+  "version": 3,
+  "cols": 4,
+  "rows": 6,
+  "pages": [
+    {
+      "widgets": [
+        { "id": "aaaaaaaa-0000-4000-8000-000000000001", "controlId": "6f1c2a3e-1b2c-4d5e-8f90-112233445566", "col": 0, "row": 0, "width": 2, "height": 1 },
+        { "id": "aaaaaaaa-0000-4000-8000-000000000002", "controlId": "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d", "col": 0, "row": 1, "width": 1, "height": 3 },
+        { "id": "aaaaaaaa-0000-4000-8000-000000000003", "controlId": "1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9", "col": 1, "row": 1, "width": 1, "height": 1 }
+      ]
+    },
+    {
+      "widgets": [
+        { "id": "aaaaaaaa-0000-4000-8000-000000000004", "controlId": "2c3d4e5f-6071-4829-93a4-b5c6d7e8f9a0", "col": 3, "row": 4, "width": 1, "height": 2 }
+      ]
+    }
+  ]
+}
