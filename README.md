@@ -62,7 +62,7 @@ OBS controls need OBS Studio 28 or later with its WebSocket server on (**Tools â
 5. Add controls on the PC under **Controls** and **Save** (Ctrl+S). On the phone, long-press an empty spot, tap **Add widget**, and place them.
 
 **About the core process:**
-- It shows a tray icon. **Quit Relay Deck** stops it.
+- It shows a tray icon. **Quit Relay Deck** stops it and closes the desktop app.
 - `relay-deck-core --no-tray` runs it in a console instead.
 - Its data is in `%APPDATA%\RelayDeck`. Set `RELAYDECK_DATA_DIR` to use another folder.
 - Its logs are in `%LOCALAPPDATA%\RelayDeck\logs`.

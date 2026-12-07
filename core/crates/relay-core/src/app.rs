@@ -183,6 +183,12 @@ impl App {
         self.ipc_events.clone()
     }
 
+    /// Tells connected GUIs that the user quit Relay Deck, so they exit too
+    /// instead of starting the core again.
+    pub fn announce_quit(&self) {
+        self.emit(events::SHUTTING_DOWN, Value::Null);
+    }
+
     pub fn shutdown(&self) {
         if let Some(net) = self.net.get() {
             net.shutdown();

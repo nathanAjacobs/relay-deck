@@ -29,6 +29,8 @@ abstract final class IpcEvents {
   static const serverChanged = 'serverChanged';
   static const audioChanged = 'audioChanged';
   static const obsChanged = 'obsChanged';
+  /// The core is exiting because the user quit it; the GUI exits too.
+  static const shuttingDown = 'shuttingDown';
 }
 
 class ServerInfo {

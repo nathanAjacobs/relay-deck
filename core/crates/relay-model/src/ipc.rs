@@ -64,6 +64,8 @@ pub mod events {
     pub const SERVER_CHANGED: &str = "serverChanged";
     pub const AUDIO_CHANGED: &str = "audioChanged";
     pub const OBS_CHANGED: &str = "obsChanged";
+    /// The core is exiting because the user quit it; the GUI exits too.
+    pub const SHUTTING_DOWN: &str = "shuttingDown";
 }
 
 /// Result of `getState`.

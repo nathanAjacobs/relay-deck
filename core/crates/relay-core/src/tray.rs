@@ -13,8 +13,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const GUI_EXE: &str = "relay_deck_desktop.exe";
 
 /// Pumps Windows messages for the tray icon until "Quit" is chosen or `stop`
-/// delivers a result (the IPC server ended or Ctrl+C).
-pub fn run(stop: Receiver<Result<()>>) -> Result<()> {
+/// delivers a result (the IPC server ended or Ctrl+C). `on_quit` runs when
+/// the user chooses "Quit".
+pub fn run(stop: Receiver<Result<()>>, on_quit: impl FnOnce()) -> Result<()> {
     let open = MenuItem::new("Open Relay Deck", true, None);
     let quit = MenuItem::new("Quit Relay Deck", true, None);
     let menu = Menu::new();
@@ -42,6 +43,7 @@ pub fn run(stop: Receiver<Result<()>>) -> Result<()> {
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if event.id == *quit.id() {
                 tracing::info!("quit from tray");
+                on_quit();
                 return Ok(());
             }
             if event.id == *open.id() {

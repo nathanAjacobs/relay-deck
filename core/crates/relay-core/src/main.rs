@@ -78,7 +78,12 @@ fn run(tray: bool) -> Result<()> {
     });
 
     let result = if tray {
-        tray::run(stop_rx)
+        tray::run(stop_rx, || {
+            // Open GUIs would otherwise just restart the core; tell them to
+            // exit, and give the pipe writers a moment to deliver it.
+            app.announce_quit();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        })
     } else {
         runtime.spawn(async move {
             let _ = tokio::signal::ctrl_c().await;

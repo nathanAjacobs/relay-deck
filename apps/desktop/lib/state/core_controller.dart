@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:relay_protocol/relay_protocol.dart';
@@ -47,9 +48,16 @@ const defaultButtonColors = [
 
 /// App state: connection to the core, the saved control library and the editor's draft.
 class CoreController extends ChangeNotifier {
-  CoreController({Future<CoreApi> Function() connect = connectToCore}) : _connect = connect; // ignore: prefer_initializing_formals
+  CoreController({Future<CoreApi> Function() connect = connectToCore, VoidCallback onQuit = _exitApp})
+    : _connect = connect, // ignore: prefer_initializing_formals
+      _onQuit = onQuit; // ignore: prefer_initializing_formals
 
   final Future<CoreApi> Function() _connect;
+
+  /// Runs when the user quits Relay Deck from the core's tray icon.
+  final VoidCallback _onQuit;
+
+  static void _exitApp() => exit(0);
   CoreApi? _api;
   StreamSubscription<IpcEvent>? _eventSub;
   bool _disposed = false;
@@ -162,6 +170,10 @@ class CoreController extends ChangeNotifier {
         _pairingEvents.add(PairingEnded());
       case IpcEvents.serverChanged:
         _set(() => server = ServerInfo.fromJson(data as Map<String, dynamic>));
+      case IpcEvents.shuttingDown:
+        // Stop reconnecting, which would start the core again, and exit.
+        _disposed = true;
+        _onQuit();
     }
   }
 
