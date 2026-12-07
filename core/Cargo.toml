@@ -13,6 +13,7 @@ relay-net = { path = "crates/relay-net" }
 relay-input = { path = "crates/relay-input" }
 relay-ipc = { path = "crates/relay-ipc" }
 relay-voicemeeter = { path = "crates/relay-voicemeeter" }
+relay-obs = { path = "crates/relay-obs" }
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

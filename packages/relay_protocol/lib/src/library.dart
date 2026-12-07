@@ -11,6 +11,9 @@ const int vmMaxIndex = 7;
 const double gainMinDb = -60;
 const double gainMaxDb = 12;
 
+/// Longest OBS scene or source name a control may name.
+const int maxObsNameChars = 256;
+
 enum Modifier {
   ctrl('Ctrl'),
   alt('Alt'),
@@ -146,6 +149,11 @@ sealed class ControlKind {
     'vmGain' => VmGainKind(VmTarget.fromJson(j['target'] as Map<String, dynamic>), meter: j['meter'] as bool),
     'vmMute' => VmMuteKind(VmTarget.fromJson(j['target'] as Map<String, dynamic>)),
     'vmMeter' => VmMeterKind(VmTarget.fromJson(j['target'] as Map<String, dynamic>)),
+    'obsScene' => ObsSceneKind(j['scene'] as String),
+    'obsRecord' => const ObsRecordKind(),
+    'obsStream' => const ObsStreamKind(),
+    'obsMute' => ObsMuteKind(j['input'] as String),
+    'obsVisibility' => ObsVisibilityKind(j['scene'] as String, j['source'] as String),
     final t => throw FormatException('unknown control type $t'),
   };
 }
@@ -214,6 +222,91 @@ class VmMeterKind extends VmKind {
   (int, int) get defaultSize => (1, 2);
   @override
   String describe() => '$target level';
+}
+
+/// Keys of OBS controls' values, as in `controlState`.
+abstract final class ObsKeys {
+  /// 1 while the scene is on program, or while recording or live.
+  static const active = 'active';
+
+  /// 1 while the audio source is muted.
+  static const mute = 'mute';
+
+  /// 1 while the source or group is shown.
+  static const visible = 'visible';
+}
+
+/// Controls that act on OBS Studio.
+sealed class ObsKind extends ControlKind {
+  const ObsKind();
+
+  @override
+  (int, int) get defaultSize => (1, 1);
+}
+
+/// Switches OBS to a scene; lit while it is the program scene.
+class ObsSceneKind extends ObsKind {
+  const ObsSceneKind(this.scene);
+  final String scene;
+
+  @override
+  String get type => 'obsScene';
+  @override
+  Map<String, dynamic> fields() => {'scene': scene};
+  @override
+  String describe() => 'OBS scene "$scene"';
+}
+
+/// Starts or stops recording; lit while recording.
+class ObsRecordKind extends ObsKind {
+  const ObsRecordKind();
+
+  @override
+  String get type => 'obsRecord';
+  @override
+  Map<String, dynamic> fields() => const {};
+  @override
+  String describe() => 'OBS recording';
+}
+
+/// Starts or stops streaming; lit while live.
+class ObsStreamKind extends ObsKind {
+  const ObsStreamKind();
+
+  @override
+  String get type => 'obsStream';
+  @override
+  Map<String, dynamic> fields() => const {};
+  @override
+  String describe() => 'OBS streaming';
+}
+
+/// Toggles an OBS audio source's mute, showing the live state.
+class ObsMuteKind extends ObsKind {
+  const ObsMuteKind(this.input);
+  final String input;
+
+  @override
+  String get type => 'obsMute';
+  @override
+  Map<String, dynamic> fields() => {'input': input};
+  @override
+  String describe() => 'OBS mute "$input"';
+}
+
+/// Shows or hides a source or group at the top level of a scene, showing the
+/// live state.
+class ObsVisibilityKind extends ObsKind {
+  const ObsVisibilityKind(this.scene, this.source);
+  final String scene;
+  final String source;
+
+  @override
+  String get type => 'obsVisibility';
+  @override
+  Map<String, dynamic> fields() => {'scene': scene, 'source': source};
+  @override
+  String describe() => 'OBS show/hide "$source" in "$scene"';
 }
 
 class DeckControl {

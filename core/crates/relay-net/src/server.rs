@@ -40,8 +40,8 @@ pub trait Host: Send + Sync + 'static {
     fn press(&self, control_id: Uuid, library_version: u64, param: Option<&str>) -> Result<(), PressError>;
     /// Moves a slider. Must not block.
     fn set_value(&self, control_id: Uuid, value: f64);
-    /// Whether live values are available, and all of them.
-    fn control_state(&self) -> (bool, ControlValues);
+    /// Whether Voicemeeter and OBS are available, and every live value.
+    fn control_state(&self) -> (bool, bool, ControlValues);
     /// The meter controls watched by any session changed.
     fn meter_demand(&self, control_ids: HashSet<Uuid>);
     /// The device's secret, if it is paired.
@@ -236,8 +236,8 @@ impl NetHandle {
     }
 
     /// Sends live values to every connected phone.
-    pub fn push_control_state(&self, available: bool, values: &ControlValues) {
-        broadcast(&self.shared, None, || NetMessage::ControlState { available, values: values.clone() });
+    pub fn push_control_state(&self, available: bool, obs_available: bool, values: &ControlValues) {
+        broadcast(&self.shared, None, || NetMessage::ControlState { available, obs_available, values: values.clone() });
     }
 
     /// Sends each session the levels of the meters it watches.
@@ -505,8 +505,8 @@ where
                     if arrangement.version != arrangement_version {
                         tx.send(NetMessage::Arrangement { arrangement }).await?;
                     }
-                    let (available, values) = s.host.control_state();
-                    tx.send(NetMessage::ControlState { available, values }).await?;
+                    let (available, obs_available, values) = s.host.control_state();
+                    tx.send(NetMessage::ControlState { available, obs_available, values }).await?;
                 }
                 NetMessage::SaveArrangement { arrangement } => {
                     let host = s.host.clone();

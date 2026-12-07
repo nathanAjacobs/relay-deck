@@ -5,6 +5,7 @@ import 'package:relay_protocol/relay_protocol.dart';
 import '../state/core_controller.dart';
 import 'controls_editor.dart';
 import 'devices_page.dart';
+import 'obs_page.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -44,12 +45,24 @@ class _HomePageState extends State<HomePage> {
                       ),
                       label: const Text('Devices'),
                     ),
+                    NavigationRailDestination(
+                      icon: Badge(
+                        isLabelVisible: c.obs.state == ObsState.authFailed,
+                        smallSize: 8,
+                        child: const Icon(Icons.videocam_outlined),
+                      ),
+                      label: const Text('OBS'),
+                    ),
                   ],
                 ),
                 const VerticalDivider(width: 1),
                 Expanded(
                   child: switch (c.status) {
-                    CoreStatus.connected => _page == 0 ? const ControlsEditor() : const DevicesPage(),
+                    CoreStatus.connected => switch (_page) {
+                      0 => const ControlsEditor(),
+                      1 => const DevicesPage(),
+                      _ => const ObsPage(),
+                    },
                     _ => _CoreUnavailable(controller: c),
                   },
                 ),
@@ -124,6 +137,10 @@ class _StatusBar extends StatelessWidget {
             _AudioStatusLabel(audio: controller.audio),
             const SizedBox(width: 16),
           ],
+          if (controller.status == CoreStatus.connected && controller.obs.state != ObsState.disabled) ...[
+            _ObsStatusLabel(obs: controller.obs),
+            const SizedBox(width: 16),
+          ],
           if (server != null && controller.status == CoreStatus.connected)
             Text('${server.name} · port ${server.port}', style: Theme.of(context).textTheme.bodySmall),
         ],
@@ -147,6 +164,23 @@ class _AudioStatusLabel extends StatelessWidget {
           connected ? '${audio.edition?.label ?? 'Voicemeeter'} connected' : 'Voicemeeter not running',
           style: Theme.of(context).textTheme.bodySmall,
         ),
+      ],
+    );
+  }
+}
+
+class _ObsStatusLabel extends StatelessWidget {
+  const _ObsStatusLabel({required this.obs});
+  final ObsStatus obs;
+
+  @override
+  Widget build(BuildContext context) {
+    final connected = obs.state == ObsState.connected;
+    return Row(
+      children: [
+        Icon(Icons.videocam, size: 14, color: connected ? Colors.green : Theme.of(context).colorScheme.outline),
+        const SizedBox(width: 6),
+        Text(connected ? 'OBS connected' : 'OBS not connected', style: Theme.of(context).textTheme.bodySmall),
       ],
     );
   }

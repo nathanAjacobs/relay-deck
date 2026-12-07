@@ -44,6 +44,20 @@ class ControlTile extends StatelessWidget {
         onToggle: (key) => client.press(control, param: key),
       ),
       VmMeterKind() => MeterTile(control: control, level: live.level(control.id), available: live.available),
+      ObsKind() => MuteTile(
+        control: control,
+        values: live.values(control.id),
+        available: live.obsAvailable,
+        enabled: enabled,
+        onPress: () => client.press(control),
+        look: switch (control.kind) {
+          ObsSceneKind() => const ToggleLook(ObsKeys.active, Icons.videocam, Icons.videocam_outlined, 'On program', 'Off'),
+          ObsRecordKind() => const ToggleLook(ObsKeys.active, Icons.stop, Icons.fiber_manual_record, 'Recording', 'Not recording'),
+          ObsStreamKind() => const ToggleLook(ObsKeys.active, Icons.sensors, Icons.sensors_off, 'Live', 'Not live'),
+          ObsVisibilityKind() => const ToggleLook(ObsKeys.visible, Icons.visibility, Icons.visibility_off, 'Shown', 'Hidden'),
+          _ => const ToggleLook(ObsKeys.mute, Icons.mic_off, Icons.mic, 'Muted', 'On'),
+        },
+      ),
     };
     return interactive ? tile : IgnorePointer(child: tile);
   }
@@ -128,7 +142,21 @@ class _ButtonTileState extends State<ButtonTile> {
   }
 }
 
-/// A Voicemeeter mute toggle that shows the live state.
+/// How a [MuteTile] shows a value: which key it reads, and its icons and
+/// spoken labels when the value is on (1) and off (0).
+class ToggleLook {
+  const ToggleLook(this.key, this.onIcon, this.offIcon, this.onLabel, this.offLabel);
+  final String key;
+  final IconData onIcon;
+  final IconData offIcon;
+  final String onLabel;
+  final String offLabel;
+
+  static const mute = ToggleLook(VmParam.mute, Icons.volume_off, Icons.volume_up, 'Muted', 'On');
+}
+
+/// A toggle that shows the live state: a Voicemeeter mute, or an OBS scene,
+/// record, stream or mute control. It fills with the control's color while on.
 class MuteTile extends StatefulWidget {
   const MuteTile({
     super.key,
@@ -137,7 +165,9 @@ class MuteTile extends StatefulWidget {
     required this.available,
     required this.enabled,
     required this.onPress,
+    this.look = ToggleLook.mute,
   });
+  final ToggleLook look;
   final DeckControl control;
   final ValueListenable<Map<String, double>> values;
   final ValueListenable<bool> available;
@@ -170,7 +200,8 @@ class _MuteTileState extends State<MuteTile> {
     return ListenableBuilder(
       listenable: Listenable.merge([widget.values, widget.available]),
       builder: (context, _) {
-        final mute = widget.values.value[VmParam.mute];
+        final look = widget.look;
+        final mute = widget.values.value[look.key];
         final muted = (mute ?? 0) >= 0.5;
         final usable = widget.enabled && widget.available.value && mute != null;
         final fg = muted ? _onColor(color) : scheme.onSurface;
@@ -190,7 +221,11 @@ class _MuteTileState extends State<MuteTile> {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(muted ? Icons.volume_off : Icons.volume_up, color: fg, semanticLabel: muted ? 'Muted' : 'On'),
+                    Icon(
+                      muted ? look.onIcon : look.offIcon,
+                      color: fg,
+                      semanticLabel: muted ? look.onLabel : look.offLabel,
+                    ),
                     const SizedBox(height: 2),
                     Text(
                       widget.control.label,

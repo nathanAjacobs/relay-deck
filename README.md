@@ -7,8 +7,14 @@ A Stream Deck–style controller for Windows. Create controls on your PC, then p
 - **Voicemeeter channel strip:** a gain fader for an input strip or output bus, with mute, solo, mono and routing buttons (A1–A5, B1–B3 as your edition has them) and an optional level meter.
 - **Voicemeeter mute:** toggles a strip's or bus's mute.
 - **Voicemeeter level meter:** shows a strip's or bus's level.
+- **OBS scene:** switches OBS to a scene, and lights up while it is on program.
+- **OBS record / OBS stream:** starts or stops recording or streaming, and lights up while it runs.
+- **OBS mute:** toggles an OBS audio source's mute.
+- **OBS show/hide source:** shows or hides a source or group in one scene, and lights up while it is shown.
 
 Voicemeeter controls stay in sync both ways: moving a slider in the Voicemeeter window moves it on the phone. They need Voicemeeter (Standard, Banana or Potato) running on the PC.
+
+OBS controls need OBS Studio 28 or later with its WebSocket server on (**Tools → WebSocket Server Settings**). Turn on **Connect to OBS** on the desktop app's **OBS** page and enter the port and password from OBS's **Show Connect Info**. The password is stored encrypted for your Windows account.
 
 **Widgets** are placed on the phone. Long-press an empty spot or tap the pencil to edit. Then drag widgets on a snap grid, resize them from the corner, add pages, and pick controls from **Add widget**. Each phone has its own arrangement, and the PC stores it.
 
@@ -16,7 +22,7 @@ Voicemeeter controls stay in sync both ways: moving a slider in the Voicemeeter 
 
 | Path | What it is |
 |---|---|
-| `core/` | Rust workspace. It builds `relay-deck-core.exe`, the background service that owns the controls and arrangements, pairing, the TLS server, hotkey injection and the Voicemeeter link. |
+| `core/` | Rust workspace. It builds `relay-deck-core.exe`, the background service that owns the controls and arrangements, pairing, the TLS server, hotkey injection and the Voicemeeter and OBS links. |
 | `apps/desktop/` | Flutter Windows app: the control editor and device management. It talks to the core over a named pipe. |
 | `apps/mobile/` | Flutter Android/iOS app: pairs with the PC, and places and runs the widgets. |
 | `packages/relay_protocol/` | Dart package shared by both apps: models, framing, crypto, and the phone-side client. |
@@ -103,6 +109,7 @@ cd apps/desktop; dart run tool/phone_e2e.dart
 
 - Voicemeeter controls cover gain, mute, solo, mono, routing and level meters. They don't cover EQ, effects or other strip settings. Strips and buses beyond index 7 can't be targeted.
 - Voicemeeter must be installed with its standard installer, because the core finds `VoicemeeterRemote64.dll` through its uninstall registry entry.
+- OBS controls cover scenes, recording, streaming, audio mutes and showing or hiding top-level sources and groups. They don't reach sources inside groups, and don't cover studio mode transitions, replay buffer or virtual camera.
 - Hotkeys can't reach elevated (administrator) windows unless the core runs elevated.
 - The phone app pairs with one PC at a time.
 - The core starts at sign-in only when installed with the installer's startup option.

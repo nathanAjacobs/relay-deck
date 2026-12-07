@@ -219,8 +219,8 @@ class DeckClient extends ChangeNotifier {
             this.arrangement = arrangement;
             _notify();
             await store.saveArrangement(arrangement);
-          case ControlState(:final available, :final values):
-            live.applyState(available, values);
+          case ControlState(:final available, :final obsAvailable, :final values):
+            live.applyState(available, obsAvailable, values);
           case Meters(:final levels):
             live.applyLevels(levels);
           case PressResult():

@@ -53,6 +53,11 @@ IconData controlIcon(ControlKind kind) => switch (kind) {
   VmGainKind() => Icons.tune,
   VmMuteKind() => Icons.volume_off,
   VmMeterKind() => Icons.graphic_eq,
+  ObsSceneKind() => Icons.videocam_outlined,
+  ObsRecordKind() => Icons.fiber_manual_record,
+  ObsStreamKind() => Icons.sensors,
+  ObsMuteKind() => Icons.mic_off,
+  ObsVisibilityKind() => Icons.visibility_outlined,
 };
 
 class _Toolbar extends StatelessWidget {
@@ -118,6 +123,12 @@ class _AddMenu extends StatelessWidget {
         item('Voicemeeter channel strip', const VmGainKind(VmTarget.strip(0))),
         item('Voicemeeter mute', const VmMuteKind(VmTarget.strip(0))),
         item('Voicemeeter level meter', const VmMeterKind(VmTarget.bus(0))),
+        const Divider(),
+        item('OBS scene', c.newSceneKind()),
+        item('OBS record', const ObsRecordKind()),
+        item('OBS stream', const ObsStreamKind()),
+        item('OBS mute', c.newMuteKind()),
+        item('OBS show/hide source', c.newVisibilityKind()),
       ],
       builder: (context, menu, _) => FilledButton.tonalIcon(
         onPressed: full ? null : () => menu.isOpen ? menu.close() : menu.open(),
@@ -151,6 +162,7 @@ class _ControlList extends StatelessWidget {
         key: ValueKey(controls[i].id),
         control: controls[i],
         audio: controller.audio,
+        obs: controller.obs,
         selected: controls[i].id == controller.selectedId,
         onTap: () => controller.select(controls[i].id),
       ),
@@ -159,9 +171,17 @@ class _ControlList extends StatelessWidget {
 }
 
 class _ControlTile extends StatelessWidget {
-  const _ControlTile({super.key, required this.control, required this.audio, required this.selected, required this.onTap});
+  const _ControlTile({
+    super.key,
+    required this.control,
+    required this.audio,
+    required this.obs,
+    required this.selected,
+    required this.onTap,
+  });
   final DeckControl control;
   final AudioStatus audio;
+  final ObsStatus obs;
   final bool selected;
   final VoidCallback onTap;
 
@@ -172,6 +192,16 @@ class _ControlTile extends StatelessWidget {
     final kind = control.kind;
     final channel = kind is VmKind ? audio.channel(kind.target) : null;
     final missing = kind is VmKind && audio.state == AudioState.connected && channel == null;
+    final obsMissing = obs.state == ObsState.connected
+        ? switch (kind) {
+            ObsSceneKind(:final scene) when !obs.scenes.contains(scene) => 'OBS has no scene "$scene"',
+            ObsMuteKind(:final input) when !obs.inputs.contains(input) => 'OBS has no audio source "$input"',
+            ObsVisibilityKind(:final scene, :final source)
+                when !(obs.sceneSources[scene]?.any((s) => s.name == source) ?? false) =>
+              'OBS has no source "$source" in the scene "$scene"',
+            _ => null,
+          }
+        : null;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8, right: 24),
       child: Card(
@@ -194,9 +224,9 @@ class _ControlTile extends StatelessWidget {
             VmKind() when channel != null => '${kind.describe()} · ${channel.display}',
             _ => kind.describe(),
           }),
-          trailing: missing
+          trailing: missing || obsMissing != null
               ? Tooltip(
-                  message: 'This ${audio.edition?.label ?? 'Voicemeeter'} has no ${kind.target}',
+                  message: obsMissing ?? 'This ${audio.edition?.label ?? 'Voicemeeter'} has no ${(kind as VmKind).target}',
                   child: Icon(Icons.warning_amber, color: Theme.of(context).colorScheme.error),
                 )
               : null,

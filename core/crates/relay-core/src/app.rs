@@ -6,12 +6,13 @@ use relay_input::ActionExecutor;
 use relay_model::arrangement::{DEFAULT_COLS, DEFAULT_ROWS};
 use relay_model::ipc::{
     events, methods, DeviceInfo, IpcEvent, RemoveDeviceParams, RenameServerParams, SaveLibraryParams, ServerInfo,
-    StateSnapshot, TestButtonParams,
+    SetObsSettingsParams, StateSnapshot, TestButtonParams,
 };
 use relay_model::library::{GAIN_MAX_DB, GAIN_MIN_DB};
 use relay_model::wire::ControlValues;
 use relay_model::{keys, Arrangement, ControlKind, Library, VmParam};
 use relay_net::{Host, NetConfig, NetEvent, NetHandle, PressError};
+use relay_obs::{Obs, ObsAction, ObsEvent, ObsWatch};
 use relay_voicemeeter::{strip_params, Binding, Remote, VmEvent, Voicemeeter, Watch};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -31,6 +32,7 @@ pub struct App {
     settings: Mutex<Settings>,
     executor: Arc<dyn ActionExecutor>,
     vm: Voicemeeter,
+    obs: Obs,
     net: OnceLock<NetHandle>,
     ipc_events: broadcast::Sender<IpcEvent>,
 }
@@ -48,7 +50,23 @@ fn watch_for(library: &Library) -> Watch {
             }
             ControlKind::VmMute { target } => watch.values.push((c.id, Binding::new(target, VmParam::Mute))),
             ControlKind::VmMeter { target } => watch.meters.push((c.id, target)),
-            ControlKind::Button { .. } => {}
+            _ => {}
+        }
+    }
+    watch
+}
+
+/// What OBS must keep in sync for `library`.
+fn obs_watch_for(library: &Library) -> ObsWatch {
+    let mut watch = ObsWatch::default();
+    for c in &library.controls {
+        match &c.kind {
+            ControlKind::ObsScene { scene } => watch.scenes.push((c.id, scene.clone())),
+            ControlKind::ObsRecord => watch.record.push(c.id),
+            ControlKind::ObsStream => watch.stream.push(c.id),
+            ControlKind::ObsMute { input } => watch.mutes.push((c.id, input.clone())),
+            ControlKind::ObsVisibility { scene, source } => watch.visibility.push((c.id, scene.clone(), source.clone())),
+            _ => {}
         }
     }
     watch
@@ -56,7 +74,8 @@ fn watch_for(library: &Library) -> Watch {
 
 impl App {
     /// Loads state from `dir`, starts Voicemeeter polling (when `audio` is
-    /// given) and starts the network server.
+    /// given), connects to OBS (when the settings say so) and starts the
+    /// network server.
     pub async fn start(
         dir: PathBuf,
         executor: Arc<dyn ActionExecutor>,
@@ -77,6 +96,12 @@ impl App {
         }));
         vm.set_watch(watch_for(&library));
 
+        let (obs_tx, mut obs_rx) = mpsc::unbounded_channel();
+        let obs = Obs::start(settings.obs.config(), Box::new(move |e| {
+            let _ = obs_tx.send(e);
+        }));
+        obs.set_watch(obs_watch_for(&library));
+
         let app = Arc::new(Self {
             library: RwLock::new(library),
             arrangements: Mutex::new(arrangements),
@@ -84,6 +109,7 @@ impl App {
             settings: Mutex::new(settings.clone()),
             executor,
             vm,
+            obs,
             net: OnceLock::new(),
             ipc_events: broadcast::channel(64).0,
             dir,
@@ -126,8 +152,23 @@ impl App {
             while let Some(event) = vm_rx.recv().await {
                 match event {
                     VmEvent::Status(status) => forward.emit(events::AUDIO_CHANGED, json!(status)),
-                    VmEvent::Values { available, values } => forward.net().push_control_state(available, &values),
+                    VmEvent::Values { available, values } => {
+                        forward.net().push_control_state(available, forward.obs.available(), &values)
+                    }
                     VmEvent::Meters(levels) => forward.net().push_meters(&levels),
+                }
+            }
+        });
+
+        // Forward OBS changes to phones and GUI clients.
+        let forward = app.clone();
+        tokio::spawn(async move {
+            while let Some(event) = obs_rx.recv().await {
+                match event {
+                    ObsEvent::Status(status) => forward.emit(events::OBS_CHANGED, json!(status)),
+                    ObsEvent::Values { available, values } => {
+                        forward.net().push_control_state(forward.vm.values().0, available, &values)
+                    }
                 }
             }
         });
@@ -147,6 +188,7 @@ impl App {
             net.shutdown();
         }
         self.vm.shutdown();
+        self.obs.shutdown();
     }
 
     fn emit(&self, event: &str, data: Value) {
@@ -194,6 +236,7 @@ impl App {
             server: self.server_info(),
             pairing: self.net().pairing_info(),
             audio: self.vm.status(),
+            obs: self.obs.status(),
         }
     }
 
@@ -212,6 +255,7 @@ impl App {
         // arrives, so it must go out before Voicemeeter reports new ones.
         self.net().push_library(&library);
         self.vm.set_watch(watch_for(&library));
+        self.obs.set_watch(obs_watch_for(&library));
 
         let ids = library.ids();
         let mut pruned = Vec::new();
@@ -276,6 +320,35 @@ impl App {
         self.emit(events::SERVER_CHANGED, json!(self.server_info()));
         Ok(())
     }
+
+    /// Saves new OBS settings and reconnects with them. The status follows as `obsChanged`.
+    fn set_obs_settings(&self, p: SetObsSettingsParams) -> Result<(), String> {
+        let host = p.host.trim();
+        if host.is_empty() || host.len() > 253 || host.contains(['/', ' ']) {
+            return Err("enter a host name or IP address, such as 127.0.0.1".into());
+        }
+        if p.port == 0 {
+            return Err("the port must be 1 to 65535".into());
+        }
+        let config = {
+            let mut s = self.settings.lock().unwrap();
+            let mut obs = s.obs.clone();
+            obs.enabled = p.enabled;
+            obs.host = host.to_string();
+            obs.port = p.port;
+            if let Some(password) = &p.password {
+                obs.set_password(password).map_err(|e| format!("{e:#}"))?;
+            }
+            let previous = std::mem::replace(&mut s.obs, obs);
+            if let Err(e) = store::write_json(&self.dir.join(store::SETTINGS_FILE), &*s) {
+                s.obs = previous;
+                return Err(format!("{e:#}"));
+            }
+            s.obs.config()
+        };
+        self.obs.set_config(config);
+        Ok(())
+    }
 }
 
 fn params<T: DeserializeOwned>(v: Value) -> Result<T, String> {
@@ -313,6 +386,10 @@ impl relay_ipc::Handler for App {
             methods::RENAME_SERVER => {
                 let RenameServerParams { name } = params(p)?;
                 self.rename_server(&name)?;
+                Ok(Value::Null)
+            }
+            methods::SET_OBS_SETTINGS => {
+                self.set_obs_settings(params(p)?)?;
                 Ok(Value::Null)
             }
             other => Err(format!("unknown method \"{other}\"")),
@@ -388,6 +465,15 @@ impl Host for App {
                 }
                 self.vm.toggle(Binding::new(target, param)).map_err(PressError::Failed)
             }
+            (ControlKind::ObsScene { scene }, None) => self.obs.run(ObsAction::SetScene(scene)).map_err(PressError::Failed),
+            (ControlKind::ObsRecord, None) => self.obs.run(ObsAction::ToggleRecord).map_err(PressError::Failed),
+            (ControlKind::ObsStream, None) => self.obs.run(ObsAction::ToggleStream).map_err(PressError::Failed),
+            (ControlKind::ObsMute { input }, None | Some("mute")) => {
+                self.obs.run(ObsAction::ToggleMute(input)).map_err(PressError::Failed)
+            }
+            (ControlKind::ObsVisibility { scene, source }, None | Some("visible")) => {
+                self.obs.run(ObsAction::ToggleVisibility { scene, source }).map_err(PressError::Failed)
+            }
             _ => Err(PressError::NotPressable),
         }
     }
@@ -399,8 +485,11 @@ impl Host for App {
         }
     }
 
-    fn control_state(&self) -> (bool, ControlValues) {
-        self.vm.values()
+    fn control_state(&self) -> (bool, bool, ControlValues) {
+        let (available, mut values) = self.vm.values();
+        let (obs_available, obs_values) = self.obs.values();
+        values.extend(obs_values);
+        (available, obs_available, values)
     }
 
     fn meter_demand(&self, control_ids: HashSet<Uuid>) {

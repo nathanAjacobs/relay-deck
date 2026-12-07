@@ -1,7 +1,7 @@
 //! Golden JSON shared with the Dart package: every fixture must parse into the
 //! Rust types and serialize back to the identical JSON.
 
-use relay_model::ipc::{AudioStatus, IpcEvent, IpcRequest, IpcResponse, StateSnapshot};
+use relay_model::ipc::{AudioStatus, IpcEvent, IpcRequest, IpcResponse, ObsStatus, SetObsSettingsParams, StateSnapshot};
 use relay_model::wire::NetMessage;
 use relay_model::{Arrangement, Library};
 use serde::{de::DeserializeOwned, Serialize};
@@ -47,7 +47,10 @@ fn net_message_fixtures() {
 fn ipc_fixtures() {
     let f = fixture("ipc_messages.json");
     for r in f["requests"].as_array().unwrap() {
-        round_trip::<IpcRequest>(r);
+        let req: IpcRequest = round_trip(r);
+        if req.method == "setObsSettings" {
+            round_trip::<SetObsSettingsParams>(&req.params);
+        }
     }
     for r in f["responses"].as_array().unwrap() {
         let resp: IpcResponse = round_trip(r);
@@ -59,6 +62,9 @@ fn ipc_fixtures() {
         let event: IpcEvent = round_trip(e);
         if event.event == "audioChanged" {
             round_trip::<AudioStatus>(&event.data);
+        }
+        if event.event == "obsChanged" {
+            round_trip::<ObsStatus>(&event.data);
         }
     }
 }

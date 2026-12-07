@@ -12,6 +12,15 @@ pub const VM_MAX_INDEX: u8 = 7;
 /// Voicemeeter's fader range, in dB.
 pub const GAIN_MIN_DB: f64 = -60.0;
 pub const GAIN_MAX_DB: f64 = 12.0;
+/// Longest OBS scene or source name a control may name.
+pub const MAX_OBS_NAME_CHARS: usize = 256;
+/// `controlState` key of an OBS scene, record or stream control: 1 while
+/// that scene is on program, or while recording or live.
+pub const OBS_ACTIVE: &str = "active";
+/// `controlState` key of an OBS mute control: 1 while muted.
+pub const OBS_MUTE: &str = "mute";
+/// `controlState` key of an OBS visibility control: 1 while shown.
+pub const OBS_VISIBLE: &str = "visible";
 
 /// The controls the PC offers. Bumped by the core on every save.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +53,17 @@ pub enum ControlKind {
     VmMute { target: VmTarget },
     /// A Voicemeeter level meter.
     VmMeter { target: VmTarget },
+    /// Switches OBS to a scene; lit while it is the program scene.
+    ObsScene { scene: String },
+    /// Starts or stops recording in OBS; lit while recording.
+    ObsRecord,
+    /// Starts or stops streaming in OBS; lit while live.
+    ObsStream,
+    /// Toggles an OBS audio source's mute, showing the live state.
+    ObsMute { input: String },
+    /// Shows or hides a source or group at the top level of an OBS scene,
+    /// showing the live state.
+    ObsVisibility { scene: String, source: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,7 +185,13 @@ impl ControlKind {
     /// The size, in grid cells (columns, rows), a new widget gets on a phone.
     pub fn default_size(&self) -> (u8, u8) {
         match self {
-            ControlKind::Button { .. } | ControlKind::VmMute { .. } => (1, 1),
+            ControlKind::Button { .. }
+            | ControlKind::VmMute { .. }
+            | ControlKind::ObsScene { .. }
+            | ControlKind::ObsRecord
+            | ControlKind::ObsStream
+            | ControlKind::ObsMute { .. }
+            | ControlKind::ObsVisibility { .. } => (1, 1),
             ControlKind::VmGain { .. } => (2, 4),
             ControlKind::VmMeter { .. } => (1, 2),
         }
@@ -173,11 +199,23 @@ impl ControlKind {
 
     pub fn vm_target(&self) -> Option<VmTarget> {
         match self {
-            ControlKind::Button { .. } => None,
             ControlKind::VmGain { target, .. } | ControlKind::VmMute { target } | ControlKind::VmMeter { target } => {
                 Some(*target)
             }
+            _ => None,
         }
+    }
+
+    /// Whether it controls OBS.
+    pub fn is_obs(&self) -> bool {
+        matches!(
+            self,
+            ControlKind::ObsScene { .. }
+                | ControlKind::ObsRecord
+                | ControlKind::ObsStream
+                | ControlKind::ObsMute { .. }
+                | ControlKind::ObsVisibility { .. }
+        )
     }
 }
 
@@ -197,6 +235,8 @@ pub enum LibraryError {
     DuplicateModifier(String),
     #[error("\"{0}\" points at a Voicemeeter strip or bus that does not exist")]
     BadTarget(String),
+    #[error("\"{0}\" needs an OBS scene or source name of 1 to {MAX_OBS_NAME_CHARS} characters")]
+    BadObsName(String),
 }
 
 impl Library {
@@ -252,6 +292,16 @@ impl Library {
                         return Err(LibraryError::DuplicateModifier(c.label.clone()));
                     }
                 }
+                ControlKind::ObsScene { scene: name } | ControlKind::ObsMute { input: name } => {
+                    if !is_obs_name(name) {
+                        return Err(LibraryError::BadObsName(c.label.clone()));
+                    }
+                }
+                ControlKind::ObsVisibility { scene, source } => {
+                    if !is_obs_name(scene) || !is_obs_name(source) {
+                        return Err(LibraryError::BadObsName(c.label.clone()));
+                    }
+                }
                 other => {
                     if other.vm_target().is_some_and(|t| t.index > VM_MAX_INDEX) {
                         return Err(LibraryError::BadTarget(c.label.clone()));
@@ -261,6 +311,10 @@ impl Library {
         }
         Ok(())
     }
+}
+
+fn is_obs_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.chars().count() <= MAX_OBS_NAME_CHARS
 }
 
 pub(crate) fn is_hex_color(s: &str) -> bool {
@@ -324,5 +378,23 @@ mod tests {
         let mut c = button("A");
         c.kind = ControlKind::VmMute { target: VmTarget::strip(7) };
         lib(vec![c]).validate().unwrap();
+
+        let mut c = button("A");
+        c.kind = ControlKind::ObsScene { scene: "  ".into() };
+        assert!(matches!(lib(vec![c]).validate(), Err(LibraryError::BadObsName(_))));
+
+        let mut c = button("A");
+        c.kind = ControlKind::ObsMute { input: "x".repeat(MAX_OBS_NAME_CHARS + 1) };
+        assert!(matches!(lib(vec![c]).validate(), Err(LibraryError::BadObsName(_))));
+
+        let mut c = button("A");
+        c.kind = ControlKind::ObsMute { input: "Mic/Aux".into() };
+        let mut d = button("A");
+        d.kind = ControlKind::ObsRecord;
+        lib(vec![c, d]).validate().unwrap();
+
+        let mut c = button("A");
+        c.kind = ControlKind::ObsVisibility { scene: "Game".into(), source: "".into() };
+        assert!(matches!(lib(vec![c]).validate(), Err(LibraryError::BadObsName(_))));
     }
 }

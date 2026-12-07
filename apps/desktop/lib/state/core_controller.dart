@@ -62,6 +62,7 @@ class CoreController extends ChangeNotifier {
   PairingInfo? pairing;
   List<KeyInfo> keys = const [];
   AudioStatus audio = AudioStatus.notInstalled;
+  ObsStatus obs = ObsStatus.disabled;
 
   ControlLibrary saved = ControlLibrary.empty;
   ControlLibrary draft = ControlLibrary.empty;
@@ -128,6 +129,7 @@ class CoreController extends ChangeNotifier {
       pairing = state.pairing;
       keys = [for (final k in keyList) KeyInfo.fromJson(k as Map<String, dynamic>)];
       audio = state.audio;
+      obs = state.obs;
       saved = state.library;
       if (!hadEdits) draft = state.library;
     });
@@ -145,6 +147,8 @@ class CoreController extends ChangeNotifier {
         });
       case IpcEvents.audioChanged:
         _set(() => audio = AudioStatus.fromJson(data as Map<String, dynamic>));
+      case IpcEvents.obsChanged:
+        _set(() => obs = ObsStatus.fromJson(data as Map<String, dynamic>));
       case IpcEvents.devicesChanged:
         _set(() {
           devices = [
@@ -181,10 +185,15 @@ class CoreController extends ChangeNotifier {
 
   void _edit(ControlLibrary library) => _set(() => draft = library);
 
-  /// A label for a new Voicemeeter control: the strip's or bus's name as
-  /// Voicemeeter shows it, if it is running.
+  /// A label for a new control: for Voicemeeter, the strip's or bus's name as
+  /// Voicemeeter shows it, if it is running; for OBS, the scene or source.
   String defaultLabel(ControlKind kind) => switch (kind) {
     ButtonKind() => 'New button',
+    ObsSceneKind(:final scene) => scene,
+    ObsRecordKind() => 'Record',
+    ObsStreamKind() => 'Go live',
+    ObsMuteKind(:final input) => '$input mute',
+    ObsVisibilityKind(:final source) => source,
     VmKind(:final target) => () {
       final channel = audio.channel(target);
       final name = channel == null ? '$target' : (channel.label.isEmpty ? channel.name : channel.label);
@@ -200,7 +209,8 @@ class CoreController extends ChangeNotifier {
       id: newUuid(),
       label: defaultLabel(kind),
       color: switch (kind) {
-        VmMuteKind() => '#EF4444',
+        VmMuteKind() || ObsRecordKind() || ObsMuteKind() => '#EF4444',
+        ObsStreamKind() => '#EC4899',
         _ => defaultButtonColors[draft.controls.length % defaultButtonColors.length],
       },
       kind: kind,
@@ -259,4 +269,31 @@ class CoreController extends ChangeNotifier {
   Future<void> removeDevice(String id) => _call(IpcMethods.removeDevice, {'deviceId': id});
 
   Future<void> renameServer(String name) => _call(IpcMethods.renameServer, {'name': name});
+
+  // ------------------------------------------------------------ OBS
+
+  /// Saves the OBS connection settings; the core reconnects and reports the
+  /// outcome as [obs]. A null [password] keeps the saved one; empty clears it.
+  Future<void> setObsSettings({required bool enabled, required String host, required int port, String? password}) =>
+      _call(IpcMethods.setObsSettings, {
+        'enabled': enabled,
+        'host': host,
+        'port': port,
+        'password': ?password,
+      });
+
+  /// A new OBS control for the add menu: the first scene or audio source
+  /// OBS reported, if it is connected.
+  ObsSceneKind newSceneKind() => ObsSceneKind(obs.scenes.firstOrNull ?? 'Scene');
+
+  ObsMuteKind newMuteKind() => ObsMuteKind(obs.inputs.firstOrNull ?? 'Mic/Aux');
+
+  /// The first source of the first scene that has one.
+  ObsVisibilityKind newVisibilityKind() {
+    for (final scene in obs.scenes) {
+      final source = obs.sceneSources[scene]?.firstOrNull;
+      if (source != null) return ObsVisibilityKind(scene, source.name);
+    }
+    return ObsVisibilityKind(obs.scenes.firstOrNull ?? 'Scene', 'Webcam');
+  }
 }

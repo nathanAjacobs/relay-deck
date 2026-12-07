@@ -12,6 +12,11 @@ IconData controlIcon(ControlKind kind) => switch (kind) {
   VmGainKind() => Icons.tune,
   VmMuteKind() => Icons.volume_off,
   VmMeterKind() => Icons.graphic_eq,
+  ObsSceneKind() => Icons.videocam_outlined,
+  ObsRecordKind() => Icons.fiber_manual_record,
+  ObsStreamKind() => Icons.sensors,
+  ObsMuteKind() => Icons.mic_off,
+  ObsVisibilityKind() => Icons.visibility_outlined,
 };
 
 /// Edit mode, like rearranging an Android home screen: drag a widget to move

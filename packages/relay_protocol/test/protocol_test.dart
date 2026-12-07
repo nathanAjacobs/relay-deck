@@ -18,8 +18,18 @@ void main() {
       final library = ControlLibrary.fromJson(json);
       expect(deep.equals(library.toJson(), json), isTrue);
       expect(library.controls.first.kind.describe(), 'Ctrl + Shift + Esc');
-      expect([for (final c in library.controls) c.kind.describe()].skip(1), ['Strip 1 channel strip', 'Strip 1 mute', 'Bus 3 level']);
-      expect([for (final c in library.controls) c.hasMeter], [false, true, false, true]);
+      expect([for (final c in library.controls) c.kind.describe()].skip(1), [
+        'Strip 1 channel strip',
+        'Strip 1 mute',
+        'Bus 3 level',
+        'OBS scene "Gameplay"',
+        'OBS recording',
+        'OBS streaming',
+        'OBS mute "Desktop Audio"',
+        'OBS show/hide "Webcam" in "Gameplay"',
+      ]);
+      expect([for (final c in library.controls) c.hasMeter], [false, true, false, true, false, false, false, false, false]);
+      expect([for (final c in library.controls) c.kind is ObsKind].where((o) => o), hasLength(5));
     });
 
     test('arrangement', () {
@@ -47,8 +57,17 @@ void main() {
       expect(snap.audio.channel(const VmTarget.bus(2))?.display, 'A3 · Speakers');
       expect(snap.audio.channel(const VmTarget.bus(5)), isNull);
       final events = f['events'] as List;
-      final audio = AudioStatus.fromJson((events.last as Map)['data'] as Map<String, dynamic>);
+      expect(snap.obs.state, ObsState.connected);
+      expect(snap.obs.scenes, ['Starting soon', 'Gameplay', 'BRB']);
+      expect([for (final s in snap.obs.sceneSources['Gameplay']!) if (s.group) s.name], ['Alerts']);
+      final audio = AudioStatus.fromJson((events[2] as Map)['data'] as Map<String, dynamic>);
       expect(audio.state, AudioState.notRunning);
+      final obsJson = (events[3] as Map)['data'] as Map<String, dynamic>;
+      final obs = ObsStatus.fromJson(obsJson);
+      expect(obs.state, ObsState.authFailed);
+      expect(obs.error, 'OBS needs a password');
+      expect(deep.equals(obs.toJson(), obsJson), isTrue);
+      expect(StateSnapshot.fromJson({...result}..remove('obs')).obs.state, ObsState.disabled);
     });
   });
 

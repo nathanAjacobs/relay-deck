@@ -14,7 +14,7 @@ pub use arrangement::{Arrangement, ArrangementError, Page, Widget};
 pub use library::{Action, Control, ControlKind, Library, LibraryError, Modifier, VmChannelKind, VmParam, VmTarget};
 
 /// Protocol version spoken over the network and advertised over mDNS.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Version of the `relaydeck://pair` URI in pairing QR codes.
 pub const PAIR_URI_VERSION: u32 = 1;

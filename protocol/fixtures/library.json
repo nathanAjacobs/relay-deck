@@ -24,6 +24,36 @@
       "label": "Speakers",
       "color": "#6B7280",
       "kind": { "type": "vmMeter", "target": { "kind": "bus", "index": 2 } }
+    },
+    {
+      "id": "3d4e5f60-7182-4930-a4b5-c6d7e8f9a0b1",
+      "label": "Gameplay",
+      "color": "#8B5CF6",
+      "kind": { "type": "obsScene", "scene": "Gameplay" }
+    },
+    {
+      "id": "4e5f6071-8293-4a41-b5c6-d7e8f9a0b1c2",
+      "label": "Record",
+      "color": "#EF4444",
+      "kind": { "type": "obsRecord" }
+    },
+    {
+      "id": "5f607182-93a4-4b52-86d7-e8f9a0b1c2d3",
+      "label": "Go live",
+      "color": "#EC4899",
+      "kind": { "type": "obsStream" }
+    },
+    {
+      "id": "60718293-a4b5-4c63-97e8-f9a0b1c2d3e4",
+      "label": "Desktop audio",
+      "color": "#6B7280",
+      "kind": { "type": "obsMute", "input": "Desktop Audio" }
+    },
+    {
+      "id": "718293a4-b5c6-4d74-a8f9-a0b1c2d3e4f5",
+      "label": "Webcam",
+      "color": "#14B8A6",
+      "kind": { "type": "obsVisibility", "scene": "Gameplay", "source": "Webcam" }
     }
   ]
 }

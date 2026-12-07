@@ -18,6 +18,7 @@ abstract final class IpcMethods {
   static const cancelPairing = 'cancelPairing';
   static const removeDevice = 'removeDevice';
   static const renameServer = 'renameServer';
+  static const setObsSettings = 'setObsSettings';
 }
 
 abstract final class IpcEvents {
@@ -27,6 +28,7 @@ abstract final class IpcEvents {
   static const pairingClosed = 'pairingClosed';
   static const serverChanged = 'serverChanged';
   static const audioChanged = 'audioChanged';
+  static const obsChanged = 'obsChanged';
 }
 
 class ServerInfo {
@@ -111,12 +113,14 @@ class StateSnapshot {
     required this.server,
     this.pairing,
     this.audio = AudioStatus.notInstalled,
+    this.obs = ObsStatus.disabled,
   });
   final ControlLibrary library;
   final List<DeviceInfo> devices;
   final ServerInfo server;
   final PairingInfo? pairing;
   final AudioStatus audio;
+  final ObsStatus obs;
 
   factory StateSnapshot.fromJson(Map<String, dynamic> j) => StateSnapshot(
     library: ControlLibrary.fromJson(j['library'] as Map<String, dynamic>),
@@ -124,6 +128,7 @@ class StateSnapshot {
     server: ServerInfo.fromJson(j['server'] as Map<String, dynamic>),
     pairing: j['pairing'] == null ? null : PairingInfo.fromJson(j['pairing'] as Map<String, dynamic>),
     audio: AudioStatus.fromJson(j['audio'] as Map<String, dynamic>),
+    obs: j['obs'] == null ? ObsStatus.disabled : ObsStatus.fromJson(j['obs'] as Map<String, dynamic>),
   );
 
   Map<String, dynamic> toJson() => {
@@ -132,6 +137,7 @@ class StateSnapshot {
     'server': server.toJson(),
     if (pairing != null) 'pairing': pairing!.toJson(),
     'audio': audio.toJson(),
+    'obs': obs.toJson(),
   };
 }
 
@@ -214,6 +220,107 @@ class AudioStatus {
     final list = target.kind == VmChannelKind.strip ? strips : buses;
     return target.index < list.length ? list[target.index] : null;
   }
+}
+
+/// obs-websocket's default port.
+const int obsDefaultPort = 4455;
+
+enum ObsState {
+  /// Turned off in the settings.
+  disabled,
+
+  /// Trying to connect: OBS is not running, or its WebSocket server is off.
+  disconnected,
+
+  /// OBS refused the password, or needs one and none is saved.
+  authFailed,
+  connected;
+
+  static ObsState fromJson(String s) =>
+      ObsState.values.firstWhere((v) => v.name == s, orElse: () => throw FormatException('unknown OBS state $s'));
+}
+
+/// The OBS connection: its settings, state, and what OBS offers.
+class ObsStatus {
+  const ObsStatus({
+    required this.state,
+    required this.enabled,
+    required this.host,
+    required this.port,
+    required this.hasPassword,
+    this.error,
+    this.scenes = const [],
+    this.inputs = const [],
+    this.sceneSources = const {},
+  });
+
+  static const disabled = ObsStatus(
+    state: ObsState.disabled,
+    enabled: false,
+    host: '127.0.0.1',
+    port: obsDefaultPort,
+    hasPassword: false,
+  );
+
+  final ObsState state;
+  final bool enabled;
+  final String host;
+  final int port;
+
+  /// Whether a password is saved; the password itself stays in the core.
+  final bool hasPassword;
+
+  /// Why the last attempt failed, while not connected.
+  final String? error;
+
+  /// Scene names, top first. Empty unless connected.
+  final List<String> scenes;
+
+  /// Audio source names. Empty unless connected.
+  final List<String> inputs;
+
+  /// Each scene's top-level sources and groups, top first. Empty unless connected.
+  final Map<String, List<ObsSource>> sceneSources;
+
+  factory ObsStatus.fromJson(Map<String, dynamic> j) => ObsStatus(
+    state: ObsState.fromJson(j['state'] as String),
+    enabled: j['enabled'] as bool,
+    host: j['host'] as String,
+    port: j['port'] as int,
+    hasPassword: j['hasPassword'] as bool,
+    error: j['error'] as String?,
+    scenes: [for (final s in j['scenes'] as List) s as String],
+    inputs: [for (final s in j['inputs'] as List) s as String],
+    sceneSources: {
+      for (final e in ((j['sceneSources'] as Map?) ?? const {}).entries)
+        e.key as String: [for (final s in e.value as List) ObsSource.fromJson(s as Map<String, dynamic>)],
+    },
+  );
+
+  Map<String, dynamic> toJson() => {
+    'state': state.name,
+    'enabled': enabled,
+    'host': host,
+    'port': port,
+    'hasPassword': hasPassword,
+    if (error != null) 'error': error,
+    'scenes': scenes,
+    'inputs': inputs,
+    'sceneSources': {
+      for (final e in sceneSources.entries) e.key: [for (final s in e.value) s.toJson()],
+    },
+  };
+}
+
+/// A source or group at the top level of an OBS scene.
+class ObsSource {
+  const ObsSource({required this.name, required this.group});
+  final String name;
+  final bool group;
+
+  factory ObsSource.fromJson(Map<String, dynamic> j) => ObsSource(name: j['name'] as String, group: j['group'] as bool);
+
+  Map<String, dynamic> toJson() => {'name': name, 'group': group};
 }
 
 /// One entry of `getSupportedKeys`.

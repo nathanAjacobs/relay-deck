@@ -4,7 +4,7 @@ library;
 import 'arrangement.dart';
 import 'library.dart';
 
-const int protocolVersion = 2;
+const int protocolVersion = 3;
 
 /// Largest network frame payload, in bytes.
 const int maxNetFrame = 256 * 1024;
@@ -59,6 +59,7 @@ sealed class NetMessage {
     'setValue' => SetValue(controlId: j['controlId'] as String, value: (j['value'] as num).toDouble()),
     'controlState' => ControlState(
       available: j['available'] as bool,
+      obsAvailable: j['obsAvailable'] as bool? ?? false,
       values: {
         for (final e in (j['values'] as Map).entries)
           e.key as String: {
@@ -258,18 +259,21 @@ class SetValue extends NetMessage {
 /// PC -> phone: live values (gain in dB, mute 0 or 1). The first after
 /// `hello` carries every value; later ones only what changed.
 class ControlState extends NetMessage {
-  const ControlState({required this.available, required this.values});
+  const ControlState({required this.available, this.obsAvailable = false, required this.values});
 
   /// False while Voicemeeter is not running.
   final bool available;
 
-  /// By control id, then by [VmParam] key: gain in dB, buttons 0 or 1. Only
-  /// changed values, except in the first message after `hello`.
+  /// False while the PC is not connected to OBS.
+  final bool obsAvailable;
+
+  /// By control id, then by [VmParam] or [ObsKeys] key: gain in dB, buttons
+  /// 0 or 1. Only changed values, except in the first message after `hello`.
   final Map<String, Map<String, double>> values;
   @override
   String get type => 'controlState';
   @override
-  Map<String, dynamic> fields() => {'available': available, 'values': values};
+  Map<String, dynamic> fields() => {'available': available, 'obsAvailable': obsAvailable, 'values': values};
 }
 
 /// Phone -> PC: the meter controls currently on screen.

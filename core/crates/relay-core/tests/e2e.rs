@@ -91,7 +91,9 @@ impl Phone {
         let tcp = TcpStream::connect(("127.0.0.1", port)).await?;
         let connector = TlsConnector::from(tls::client_config(pin).unwrap());
         let mut stream = connector.connect(tls::server_name(), tcp).await?;
-        let Some(NetMessage::ServerHello { nonce, protocol_version: 2, .. }) = read_message(&mut stream).await? else {
+        let Some(NetMessage::ServerHello { nonce, protocol_version: relay_model::PROTOCOL_VERSION, .. }) =
+            read_message(&mut stream).await?
+        else {
             panic!("expected serverHello");
         };
         Ok(Self { stream, nonce: crypto::unb64(&nonce).unwrap() })
@@ -131,7 +133,10 @@ impl Phone {
 
     async fn values(&mut self) -> (bool, ControlValues) {
         self.recv_where(|m| match m {
-            NetMessage::ControlState { available, values } => Some((*available, values.clone())),
+            NetMessage::ControlState { available, obs_available, values } => {
+                assert!(!obs_available, "OBS control is off in these tests");
+                Some((*available, values.clone()))
+            }
             _ => None,
         })
         .await
@@ -174,7 +179,7 @@ async fn pair_sync_and_control() {
     std::fs::create_dir_all(&dir).unwrap();
     store::write_json(
         &dir.join(store::SETTINGS_FILE),
-        &store::Settings { server_id: Uuid::new_v4(), server_name: "Test PC".into(), port: 0 },
+        &store::Settings { server_id: Uuid::new_v4(), server_name: "Test PC".into(), port: 0, obs: Default::default() },
     )
     .unwrap();
 
@@ -234,8 +239,9 @@ async fn pair_sync_and_control() {
     });
     let gain = control("Mic", ControlKind::VmGain { target: VmTarget::strip(0), meter: true });
     let mute = control("Mic mute", ControlKind::VmMute { target: VmTarget::strip(0) });
+    let record = control("Record", ControlKind::ObsRecord);
     let saved = app
-        .save_library(Library { version: 0, controls: vec![button.clone(), gain.clone(), mute.clone()] })
+        .save_library(Library { version: 0, controls: vec![button.clone(), gain.clone(), mute.clone(), record.clone()] })
         .unwrap();
     assert_eq!(saved.version, library.version + 1);
     assert_eq!(phone.recv_where(|m| match m { NetMessage::Library { library } => Some(library.clone()), _ => None }).await, saved);
@@ -289,6 +295,10 @@ async fn pair_sync_and_control() {
     assert!(phone.press(button.id, saved.version, None).await);
     let ControlKind::Button { action } = &button.kind else { unreachable!() };
     assert_eq!(*recorder.0.lock().unwrap(), vec![action.clone()]);
+
+    // With OBS control turned off, an OBS control's press fails cleanly.
+    assert!(!phone.press(record.id, saved.version, None).await);
+    assert!(!phone.press(record.id, saved.version, Some("mute")).await, "a record toggle has no buttons");
 
     // A press against an old library is refused and the phone gets the current one.
     assert!(!phone.press(button.id, 1, None).await);

@@ -20,12 +20,14 @@ class FakeCore implements CoreApi {
 
   late Map<String, dynamic> state;
   final calls = <String>[];
+  final params = <String, Object?>{};
   final _events = StreamController<IpcEvent>.broadcast();
   final _done = Completer<void>();
 
   @override
   Future<dynamic> call(String method, [Object? params]) async {
     calls.add(method);
+    this.params[method] = params;
     switch (method) {
       case IpcMethods.getState:
         return state;
@@ -44,6 +46,8 @@ class FakeCore implements CoreApi {
         return null;
     }
   }
+
+  void emit(IpcEvent e) => _events.add(e);
 
   @override
   Stream<IpcEvent> get events => _events.stream;
@@ -141,6 +145,106 @@ void main() {
     controller.dispose();
   });
 
+  testWidgets('OBS controls pick from what OBS reports', (tester) async {
+    final core = FakeCore();
+    final controller = await startApp(tester, core);
+
+    await tester.tap(find.text('Add control'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OBS scene'));
+    await tester.pumpAndSettle();
+    expect(controller.selected!.label, 'Starting soon', reason: 'the top scene in OBS');
+
+    await tester.tap(find.widgetWithText(DropdownButtonFormField<String>, 'Starting soon'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('BRB').last);
+    await tester.pumpAndSettle();
+    expect(controller.selected!.kind, isA<ObsSceneKind>().having((k) => k.scene, 'scene', 'BRB'));
+    expect(controller.selected!.label, 'BRB', reason: 'the default label follows the scene');
+
+    // A control naming a scene OBS does not have is flagged.
+    expect(find.byTooltip('OBS has no scene "Gameplay"'), findsNothing);
+    controller.updateControl(controller.selected!.copyWith(kind: const ObsSceneKind('Old scene')));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('OBS has no scene "Old scene"'), findsOneWidget);
+    expect(find.text('Old scene (not in OBS)'), findsOneWidget);
+
+    await tester.tap(find.text('Add control'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OBS mute'));
+    await tester.pumpAndSettle();
+    expect(controller.selected!.kind, isA<ObsMuteKind>().having((k) => k.input, 'input', 'Desktop Audio'));
+    controller.dispose();
+  });
+
+  testWidgets('a show/hide control picks a scene, then one of its sources or groups', (tester) async {
+    final core = FakeCore();
+    final controller = await startApp(tester, core);
+    ObsVisibilityKind kind() => controller.selected!.kind as ObsVisibilityKind;
+
+    await tester.tap(find.text('Add control'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OBS show/hide source'));
+    await tester.pumpAndSettle();
+    expect((kind().scene, kind().source), ('Gameplay', 'Webcam'), reason: 'Starting soon has no sources');
+    expect(controller.selected!.label, 'Webcam');
+
+    await tester.tap(find.widgetWithText(DropdownButtonFormField<String>, 'Webcam'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Alerts (group)').last);
+    await tester.pumpAndSettle();
+    expect(kind().source, 'Alerts');
+
+    // A scene without that source switches to its top source.
+    await tester.tap(find.widgetWithText(DropdownButtonFormField<String>, 'Gameplay'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('BRB').last);
+    await tester.pumpAndSettle();
+    expect((kind().scene, kind().source), ('BRB', 'BRB card'));
+    expect(controller.selected!.label, 'BRB card');
+    controller.dispose();
+  });
+
+  testWidgets('the OBS page saves connection settings', (tester) async {
+    final core = FakeCore();
+    final controller = await startApp(tester, core);
+
+    await tester.tap(find.text('OBS'));
+    await tester.pumpAndSettle();
+    expect(find.text('Connected to OBS'), findsOneWidget);
+    expect(find.text('3 scenes · 2 audio sources'), findsOneWidget);
+
+    await tester.enterText(find.widgetWithText(TextField, 'Port'), '4456');
+    await tester.enterText(find.widgetWithText(TextField, 'Password'), 'hunter2');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(core.params[IpcMethods.setObsSettings], {
+      'enabled': true,
+      'host': '127.0.0.1',
+      'port': 4456,
+      'password': 'hunter2',
+    });
+
+    // The core reports the outcome as an event.
+    core.emit(
+      IpcEvent(IpcEvents.obsChanged, {
+        'state': 'authFailed',
+        'enabled': true,
+        'host': '127.0.0.1',
+        'port': 4456,
+        'hasPassword': true,
+        'error': 'OBS refused the password',
+        'scenes': [],
+        'inputs': [],
+      }),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('OBS refused the password'), findsOneWidget);
+    expect(controller.obs.port, 4456);
+    controller.dispose();
+  });
+
   test('reorders and deletes controls; labels without Voicemeeter', () async {
     final core = FakeCore();
     core.state['audio'] = {'state': 'notRunning', 'strips': [], 'buses': []};
@@ -149,9 +253,9 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 50));
     final ids = [for (final c in controller.draft.controls) c.id];
     controller.moveControl(0, 2);
-    expect([for (final c in controller.draft.controls) c.id], [ids[1], ids[2], ids[0], ids[3]]);
+    expect([for (final c in controller.draft.controls) c.id], [ids[1], ids[2], ids[0], ...ids.skip(3)]);
     controller.deleteControl(ids[1]);
-    expect(controller.draft.controls, hasLength(3));
+    expect(controller.draft.controls, hasLength(ids.length - 1));
     expect(controller.defaultLabel(const VmMuteKind(VmTarget.strip(4))), 'Strip 5 mute');
     controller.revert();
     expect(controller.dirty, isFalse);

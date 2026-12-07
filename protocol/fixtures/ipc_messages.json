@@ -3,7 +3,8 @@
     { "id": 1, "method": "getState", "params": null },
     { "id": 2, "method": "saveLibrary", "params": { "library": { "version": 0, "controls": [] } } },
     { "id": 3, "method": "testButton", "params": { "action": { "type": "hotkey", "modifiers": ["win"], "key": "D" } } },
-    { "id": 4, "method": "removeDevice", "params": { "deviceId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" } }
+    { "id": 4, "method": "removeDevice", "params": { "deviceId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" } },
+    { "id": 5, "method": "setObsSettings", "params": { "enabled": true, "host": "127.0.0.1", "port": 4455, "password": "hunter2" } }
   ],
   "responses": [
     { "id": 1, "result": {
@@ -28,6 +29,20 @@
             { "index": 3, "name": "B1", "label": "", "virtual": true },
             { "index": 4, "name": "B2", "label": "", "virtual": true }
           ]
+        },
+        "obs": {
+          "state": "connected",
+          "enabled": true,
+          "host": "127.0.0.1",
+          "port": 4455,
+          "hasPassword": true,
+          "scenes": ["Starting soon", "Gameplay", "BRB"],
+          "inputs": ["Desktop Audio", "Mic/Aux"],
+          "sceneSources": {
+            "BRB": [{ "name": "BRB card", "group": false }],
+            "Gameplay": [{ "name": "Webcam", "group": false }, { "name": "Alerts", "group": true }, { "name": "Game capture", "group": false }],
+            "Starting soon": []
+          }
         }
     } },
     { "id": 9, "error": "unknown method \"bogus\"" }
@@ -35,6 +50,7 @@
   "events": [
     { "event": "pairingCompleted", "data": { "deviceId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "name": "Pixel 9" } },
     { "event": "pairingClosed", "data": null },
-    { "event": "audioChanged", "data": { "state": "notRunning", "strips": [], "buses": [] } }
+    { "event": "audioChanged", "data": { "state": "notRunning", "strips": [], "buses": [] } },
+    { "event": "obsChanged", "data": { "state": "authFailed", "enabled": true, "host": "127.0.0.1", "port": 4455, "hasPassword": false, "error": "OBS needs a password", "scenes": [], "inputs": [], "sceneSources": {} } }
   ]
 }

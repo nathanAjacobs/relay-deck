@@ -16,7 +16,10 @@ pub const MAX_FRAME: usize = 256 * 1024;
 /// Most meter controls one session may watch at once.
 pub const MAX_WATCHED_METERS: usize = 64;
 
-/// Live values by control id, then by [`VmParam`](crate::VmParam) key.
+/// Live values by control id, then by key: a [`VmParam`](crate::VmParam) key
+/// for Voicemeeter controls, [`OBS_ACTIVE`](crate::library::OBS_ACTIVE) or
+/// [`OBS_MUTE`](crate::library::OBS_MUTE) or
+/// [`OBS_VISIBLE`](crate::library::OBS_VISIBLE) for OBS controls.
 pub type ControlValues = BTreeMap<Uuid, BTreeMap<String, f64>>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88,8 +91,14 @@ pub enum NetMessage {
     /// [`VmParam`](crate::VmParam) key (gain in dB, buttons 0 or 1). After
     /// `Hello` it carries every value; later ones carry only what changed.
     /// A channel strip has only the buttons its edition offers.
-    /// `available` is false while Voicemeeter is not running.
-    ControlState { available: bool, values: ControlValues },
+    /// `available` is false while Voicemeeter is not running, and
+    /// `obsAvailable` while the core is not connected to OBS.
+    ControlState {
+        available: bool,
+        #[serde(default)]
+        obs_available: bool,
+        values: ControlValues,
+    },
     /// Phone -> PC: the meter controls currently on screen (replaces the previous set).
     WatchMeters { control_ids: Vec<Uuid> },
     /// PC -> phone: levels of watched meters, in dB per channel (left, right).

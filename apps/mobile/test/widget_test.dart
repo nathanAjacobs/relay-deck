@@ -252,6 +252,62 @@ void main() {
     await closeDeck(tester, client);
   });
 
+  testWidgets('OBS toggles light up while active and need OBS connected', (tester) async {
+    const scene = '3d4e5f60-7182-4930-a4b5-c6d7e8f9a0b1';
+    const record = '4e5f6071-8293-4a41-b5c6-d7e8f9a0b1c2';
+    const webcam = '718293a4-b5c6-4d74-a8f9-a0b1c2d3e4f5';
+    final conn = FakeConnection();
+    final client = await pumpDeck(tester, conn);
+    PlacedWidget at(String id, int col) => PlacedWidget(id: newUuid(), controlId: id, col: col, row: 0, width: 1, height: 1);
+    conn.push(
+      ArrangementMessage(
+        arrangement: Arrangement(
+          version: 9,
+          cols: 4,
+          rows: 6,
+          pages: [ArrangementPage(widgets: [at(scene, 0), at(record, 1), at(webcam, 2)])],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Gameplay'), findsOneWidget);
+
+    // Voicemeeter is up but OBS is not: OBS tiles stay disabled.
+    await tester.tap(find.text('Record'));
+    await tester.pump();
+    expect(conn.sentOf<Press>(), isEmpty);
+
+    conn.push(const ControlState(available: true, obsAvailable: true, values: {scene: {'active': 1.0}, record: {'active': 0.0}}));
+    await tester.pump();
+    await tester.pump();
+    expect(muteIcon('On program'), findsOneWidget);
+    expect(muteIcon('Not recording'), findsOneWidget);
+    expect(find.text('Webcam'), findsOneWidget);
+
+    conn.push(const ControlState(available: true, obsAvailable: true, values: {webcam: {'visible': 0.0}}));
+    await tester.pump();
+    await tester.pump();
+    expect(muteIcon('Hidden'), findsOneWidget);
+    await tester.tap(find.text('Webcam'));
+    await tester.pump();
+    expect(conn.sentOf<Press>().single.controlId, webcam);
+
+    await tester.tap(find.text('Record'));
+    await tester.pump();
+    expect(conn.sentOf<Press>().last.controlId, record);
+    conn.push(const ControlState(available: true, obsAvailable: true, values: {record: {'active': 1.0}}));
+    await tester.pump();
+    await tester.pump();
+    expect(muteIcon('Recording'), findsOneWidget);
+
+    // OBS closes.
+    conn.push(const ControlState(available: true, obsAvailable: false, values: {}));
+    await tester.pump();
+    expect(client.live.obsAvailable.value, isFalse);
+    expect(client.live.available.value, isTrue);
+    await closeDeck(tester, client);
+  });
+
   testWidgets('a channel strip shows the buttons its edition has, and taps send their key', (tester) async {
     final values = ValueNotifier<Map<String, double>>(bananaStrip);
     final available = ValueNotifier(true);

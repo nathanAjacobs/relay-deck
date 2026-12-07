@@ -76,6 +76,11 @@ class _EditorState extends State<_Editor> {
           VmGainKind() => 'Voicemeeter channel strip',
           VmMuteKind() => 'Voicemeeter mute',
           VmMeterKind() => 'Voicemeeter level meter',
+          ObsSceneKind() => 'OBS scene',
+          ObsRecordKind() => 'OBS record',
+          ObsStreamKind() => 'OBS stream',
+          ObsMuteKind() => 'OBS mute',
+          ObsVisibilityKind() => 'OBS show/hide source',
         }, style: text.titleLarge),
         const SizedBox(height: 16),
         TextField(
@@ -141,6 +146,73 @@ class _EditorState extends State<_Editor> {
               ),
             ],
           ],
+          ObsSceneKind(:final scene) => [
+            Text('Scene to switch to', style: text.titleSmall),
+            const SizedBox(height: 8),
+            ObsNamePicker(
+              key: const ValueKey('scene'),
+              name: scene,
+              names: widget.controller.obs.scenes,
+              label: 'Scene',
+              obs: widget.controller.obs,
+              onChanged: (n) => _updateKind(c, ObsSceneKind(n)),
+            ),
+            _obsHint(context, 'Tapping it makes this the program scene. It lights up while the scene is live.'),
+          ],
+          ObsMuteKind(:final input) => [
+            Text('Audio source to mute', style: text.titleSmall),
+            const SizedBox(height: 8),
+            ObsNamePicker(
+              key: const ValueKey('input'),
+              name: input,
+              names: widget.controller.obs.inputs,
+              label: 'Audio source',
+              obs: widget.controller.obs,
+              onChanged: (n) => _updateKind(c, ObsMuteKind(n)),
+            ),
+          ],
+          ObsVisibilityKind(:final scene, :final source) => [
+            Text('Scene', style: text.titleSmall),
+            const SizedBox(height: 8),
+            ObsNamePicker(
+              key: const ValueKey('visibility-scene'),
+              name: scene,
+              names: widget.controller.obs.scenes,
+              label: 'Scene',
+              obs: widget.controller.obs,
+              onChanged: (n) {
+                // Keep the source if the new scene has it too, otherwise take its top one.
+                final sources = widget.controller.obs.sceneSources[n] ?? const [];
+                final keep = sources.isEmpty || sources.any((s) => s.name == source);
+                _updateKind(c, ObsVisibilityKind(n, keep ? source : sources.first.name));
+              },
+            ),
+            const SizedBox(height: 16),
+            Text('Source or group to show and hide', style: text.titleSmall),
+            const SizedBox(height: 8),
+            ObsNamePicker(
+              // Rebuilt per scene, as each scene has its own sources.
+              key: ValueKey(('visibility-source', scene, source)),
+              name: source,
+              names: [for (final s in widget.controller.obs.sceneSources[scene] ?? const <ObsSource>[]) s.name],
+              display: {
+                for (final s in widget.controller.obs.sceneSources[scene] ?? const <ObsSource>[])
+                  if (s.group) s.name: '${s.name} (group)',
+              },
+              label: 'Source',
+              obs: widget.controller.obs,
+              onChanged: (n) => _updateKind(c, ObsVisibilityKind(scene, n)),
+            ),
+            _obsHint(
+              context,
+              'Each scene has its own copy of a source, so this shows and hides it in this scene only. '
+              'Sources inside groups are not listed; you can show and hide a whole group.',
+            ),
+          ],
+          ObsRecordKind() => [_obsHint(context, 'Starts recording, or stops it. It lights up while OBS is recording.')],
+          ObsStreamKind() => [
+            _obsHint(context, 'Starts streaming, or stops it. It lights up while you are live, so place it where it is not tapped by accident.'),
+          ],
         },
         const SizedBox(height: 24),
         Row(
@@ -169,6 +241,16 @@ class _EditorState extends State<_Editor> {
     );
   }
 
+  Widget _obsHint(BuildContext context, String text) => Padding(
+    padding: const EdgeInsets.only(top: 12),
+    child: Text(
+      widget.controller.obs.state == ObsState.connected
+          ? text
+          : '$text\n\nRelay Deck is not connected to OBS. Set it up on the OBS page.',
+      style: Theme.of(context).textTheme.bodySmall,
+    ),
+  );
+
   Future<void> _test(BuildContext context, HotkeyAction action) async {
     final messenger = ScaffoldMessenger.of(context);
     messenger.showSnackBar(
@@ -180,6 +262,77 @@ class _EditorState extends State<_Editor> {
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('Test failed: $e')));
     }
+  }
+}
+
+/// Picks an OBS scene or audio source: from OBS's list while connected, or
+/// typed in otherwise.
+class ObsNamePicker extends StatefulWidget {
+  const ObsNamePicker({
+    super.key,
+    required this.name,
+    required this.names,
+    required this.label,
+    required this.obs,
+    required this.onChanged,
+    this.display = const {},
+  });
+  final String name;
+  final List<String> names;
+
+  /// What to show instead of a name, e.g. `Alerts (group)`.
+  final Map<String, String> display;
+  final String label;
+  final ObsStatus obs;
+  final ValueChanged<String> onChanged;
+
+  @override
+  State<ObsNamePicker> createState() => _ObsNamePickerState();
+}
+
+class _ObsNamePickerState extends State<ObsNamePicker> {
+  late final _field = TextEditingController(text: widget.name);
+
+  @override
+  void dispose() {
+    _field.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final names = widget.names;
+    if (widget.obs.state != ObsState.connected || names.isEmpty) {
+      return TextField(
+        controller: _field,
+        maxLength: maxObsNameChars,
+        decoration: InputDecoration(
+          labelText: widget.label,
+          helperText: 'Type it exactly as OBS shows it.',
+          border: const OutlineInputBorder(),
+        ),
+        onChanged: (v) {
+          if (v.trim().isNotEmpty) widget.onChanged(v);
+        },
+      );
+    }
+    return DropdownButtonFormField<String>(
+      initialValue: widget.name,
+      isExpanded: true,
+      menuMaxHeight: 400,
+      decoration: InputDecoration(labelText: widget.label, border: const OutlineInputBorder()),
+      items: [
+        for (final n in names) DropdownMenuItem(value: n, child: Text(widget.display[n] ?? n)),
+        if (!names.contains(widget.name))
+          DropdownMenuItem(value: widget.name, child: Text('${widget.name} (not in OBS)')),
+      ],
+      onChanged: (n) {
+        if (n != null) {
+          _field.text = n;
+          widget.onChanged(n);
+        }
+      },
+    );
   }
 }
 

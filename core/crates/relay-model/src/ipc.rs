@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use crate::Library;
@@ -52,6 +53,7 @@ pub mod methods {
     pub const CANCEL_PAIRING: &str = "cancelPairing";
     pub const REMOVE_DEVICE: &str = "removeDevice";
     pub const RENAME_SERVER: &str = "renameServer";
+    pub const SET_OBS_SETTINGS: &str = "setObsSettings";
 }
 
 pub mod events {
@@ -61,6 +63,7 @@ pub mod events {
     pub const PAIRING_CLOSED: &str = "pairingClosed";
     pub const SERVER_CHANGED: &str = "serverChanged";
     pub const AUDIO_CHANGED: &str = "audioChanged";
+    pub const OBS_CHANGED: &str = "obsChanged";
 }
 
 /// Result of `getState`.
@@ -73,6 +76,8 @@ pub struct StateSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pairing: Option<PairingInfo>,
     pub audio: AudioStatus,
+    #[serde(default)]
+    pub obs: ObsStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -203,4 +208,81 @@ pub struct AudioChannel {
     pub label: String,
     #[serde(rename = "virtual")]
     pub is_virtual: bool,
+}
+
+/// Params of `setObsSettings`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetObsSettingsParams {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    /// The obs-websocket password. Absent keeps the saved one; empty clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+/// The OBS connection: its settings, state, and what OBS offers. Part of
+/// `getState`, and the data of `obsChanged`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObsStatus {
+    pub state: ObsState,
+    /// Whether the core should connect to OBS at all.
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    /// Whether a password is saved (the password itself never leaves the core).
+    pub has_password: bool,
+    /// Why the last attempt failed, while not connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Scene names in OBS's order, top first. Empty unless connected.
+    pub scenes: Vec<String>,
+    /// Audio source names, sorted. Empty unless connected.
+    pub inputs: Vec<String>,
+    /// Each scene's top-level sources and groups, top first, by scene name.
+    /// Empty unless connected.
+    #[serde(default)]
+    pub scene_sources: BTreeMap<String, Vec<ObsSource>>,
+}
+
+/// A source or group at the top level of an OBS scene.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObsSource {
+    pub name: String,
+    pub group: bool,
+}
+
+/// obs-websocket's default port.
+pub const OBS_DEFAULT_PORT: u16 = 4455;
+
+impl Default for ObsStatus {
+    fn default() -> Self {
+        Self {
+            state: ObsState::Disabled,
+            enabled: false,
+            host: "127.0.0.1".into(),
+            port: OBS_DEFAULT_PORT,
+            has_password: false,
+            error: None,
+            scenes: vec![],
+            inputs: vec![],
+            scene_sources: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ObsState {
+    /// Turned off in the settings.
+    #[default]
+    Disabled,
+    /// Trying to connect: OBS is not running, or its WebSocket server is off.
+    Disconnected,
+    /// OBS refused the password, or needs one and none is saved.
+    AuthFailed,
+    Connected,
 }

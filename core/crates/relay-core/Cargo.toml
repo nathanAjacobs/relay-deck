@@ -14,6 +14,7 @@ relay-net.workspace = true
 relay-input.workspace = true
 relay-ipc.workspace = true
 relay-voicemeeter.workspace = true
+relay-obs.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

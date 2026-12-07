@@ -2,15 +2,15 @@
 
 Relay Deck has three parts:
 
-- **Core** (`relay-deck-core.exe`, Rust): runs as the logged-in Windows user. It owns the control library, each phone's arrangement, the paired phones, the TLS server, hotkey injection and the link to Voicemeeter.
+- **Core** (`relay-deck-core.exe`, Rust): runs as the logged-in Windows user. It owns the control library, each phone's arrangement, the paired phones, the TLS server, hotkey injection and the links to Voicemeeter and OBS.
 - **Desktop GUI** (Flutter): edits the control library. It talks to the core over a local named pipe.
 - **Mobile app** (Flutter): places the library's controls as widgets on its own pages, and asks the core to press buttons and move faders, over TLS on the local network.
 
 ```
  Flutter desktop ──named pipe (IPC)──▶ relay-deck-core ◀──TLS 1.3 (LAN)── Flutter mobile
-                                       │  SendInput   │  VoicemeeterRemote64.dll
-                                       ▼              ▼
-                                    Windows       Voicemeeter
+                                       │  SendInput   │  VoicemeeterRemote64.dll   │  obs-websocket 5
+                                       ▼              ▼                            ▼
+                                    Windows       Voicemeeter                  OBS Studio
 ```
 
 ## Controls and widgets
@@ -25,8 +25,13 @@ The deck is split in two, like widgets on an Android home screen:
   | `vmGain` | a channel strip: the gain fader with the strip's or bus's buttons; `meter: true` draws its level beside it | `gain` in dB (−60 to +12), and each button 0 or 1 |
   | `vmMute` | toggles a strip's or bus's mute | `mute`: 0 or 1 |
   | `vmMeter` | shows a strip's or bus's level, read-only | none |
+  | `obsScene` | switches OBS's program scene to `scene` | `active`: 1 while it is the program scene |
+  | `obsRecord` | starts or stops recording | `active`: 1 while recording |
+  | `obsStream` | starts or stops streaming | `active`: 1 while live |
+  | `obsMute` | toggles the mute of the OBS audio source `input` | `mute`: 0 or 1 |
+  | `obsVisibility` | shows or hides `source`, a source or group at the top level of `scene` | `visible`: 0 or 1 |
 
-  Voicemeeter targets are `{ "kind": "strip" | "bus", "index": 0–7 }`.
+  Voicemeeter targets are `{ "kind": "strip" | "bus", "index": 0–7 }`. OBS scenes and sources are named as OBS names them (1–256 characters).
 
   A channel strip's buttons depend on its target and on the running edition. The PC works them out (`strip_params` in `relay-voicemeeter`):
 
@@ -77,8 +82,14 @@ Both are tested against the same golden JSON in `protocol/fixtures`, so any drif
 | `cancelPairing` | none | `null` |
 | `removeDevice` | `{ deviceId }` | `null`. The device's live session is dropped. |
 | `renameServer` | `{ name }` | `null` |
+| `setObsSettings` | `{ enabled, host, port, password? }` | `null`. The core saves the settings and reconnects; the outcome follows as `obsChanged`. An absent `password` keeps the saved one, and `""` clears it. |
 
-Events: `libraryChanged {library}`, `devicesChanged {devices}`, `pairingCompleted {deviceId,name}`, `pairingClosed`, `serverChanged {…server}`, `audioChanged {…audio}`.
+Events: `libraryChanged {library}`, `devicesChanged {devices}`, `pairingCompleted {deviceId,name}`, `pairingClosed`, `serverChanged {…server}`, `audioChanged {…audio}`, `obsChanged {…obs}`.
+
+`getState` also carries `obs`: `{ state, enabled, host, port, hasPassword, error?, scenes[], inputs[], sceneSources }`.
+- `state` is `disabled`, `disconnected` (OBS isn't running, or its WebSocket server is off), `authFailed` or `connected`. `error` says why the last attempt failed.
+- `scenes` are scene names, top first as OBS lists them, and `inputs` are the names of sources that have audio. `sceneSources` maps each scene to its top-level items, top first, as `{ name, group }`. Sources inside groups aren't listed. All are empty unless connected.
+- The password never leaves the core. It is stored DPAPI-protected (current user) in `settings.json`.
 
 `audio` is `{ state, edition?, strips[], buses[] }`:
 - `state` is `notInstalled` (the Voicemeeter remote DLL wasn't found), `notRunning` or `connected`.
@@ -151,10 +162,10 @@ PC    → authOk | authFailed { reason }
 phone → hello { libraryVersion, arrangementVersion }
 PC    → library { library }               // if the phone's copy is stale, and whenever it is saved
 PC    → arrangement { arrangement }       // likewise, for this phone's arrangement
-PC    → controlState { available, values } // right after hello, then whenever a value changes
+PC    → controlState { available, obsAvailable, values } // right after hello, then whenever a value changes
 phone → saveArrangement { arrangement }
 PC    → saveArrangementResult { ok, error? } // on success, followed by the stored `arrangement`
-phone → press { controlId, libraryVersion, param? } // buttons, mute toggles, and a channel strip's buttons (`param`)
+phone → press { controlId, libraryVersion, param? } // buttons, toggles, OBS controls, and a channel strip's buttons (`param`)
 PC    → pressResult { controlId, ok, error? }
 phone → setValue { controlId, value }    // faders, in dB
 phone → watchMeters { controlIds[] }     // at most 64; replaces the previous set
@@ -164,13 +175,15 @@ phone → ping   PC → pong                  // every 15 s; the PC drops sessio
 
 **Phones send only control ids.** The PC looks up what a control does in its own library, so a phone can trigger configured controls but never arbitrary keystrokes or Voicemeeter parameters. If a press carries a stale `libraryVersion`, the PC refuses it and sends the current library. The PC clamps fader values to the gain range and ignores `setValue` for controls that aren't faders.
 
-**Live values.** `controlState.values` maps each Voicemeeter control's id to its values by key. A `vmGain` control has `gain` plus a key per button it has (`mute`, `solo`, `mono`, `A1`, …), and a `vmMute` control has `mute`. Later messages carry only the keys that changed. The phone draws a channel strip's buttons from the keys it has received, so it needs no knowledge of editions. When the PC saves a library that redefines a control, the phone drops that control's values, and the PC then reports all of them again. A press with a `param` is accepted only for a channel strip, and only for a button its edition has. When `available` is false (Voicemeeter isn't running) the phone disables those widgets. The PC polls Voicemeeter every 20 ms, so changes made in the Voicemeeter window reach the phone too. While a finger is on a fader, and for 600 ms after, the phone ignores incoming values for it so its own echo doesn't make the knob jump; it sends at most one `setValue` per 40 ms while dragging.
+**Live values.** `controlState.values` maps each Voicemeeter control's id to its values by key. A `vmGain` control has `gain` plus a key per button it has (`mute`, `solo`, `mono`, `A1`, …), and a `vmMute` control has `mute`. Later messages carry only the keys that changed. The phone draws a channel strip's buttons from the keys it has received, so it needs no knowledge of editions. When the PC saves a library that redefines a control, the phone drops that control's values, and the PC then reports all of them again. A press with a `param` is accepted only for a channel strip, and only for a button its edition has. When `available` is false (Voicemeeter isn't running) the phone disables those widgets. OBS controls have `active` or `mute`, and `obsAvailable` likewise disables them while the core isn't connected to OBS. An `obsMute` for a source OBS doesn't have, or one without audio, has no value, and neither has an `obsVisibility` whose scene has no such top-level item. Visibility belongs to a source's item in one scene, so the same source in two scenes is two independent toggles. If a scene holds the source twice, the control follows the topmost. The PC polls Voicemeeter every 20 ms, so changes made in the Voicemeeter window reach the phone too. While a finger is on a fader, and for 600 ms after, the phone ignores incoming values for it so its own echo doesn't make the knob jump; it sends at most one `setValue` per 40 ms while dragging.
+
+**OBS.** The core connects to obs-websocket 5 (built into OBS 28 and later; default port 4455), authenticating with the saved password, and subscribes to scene, input, output and scene item events. It retries every 3 seconds while OBS is unreachable, and every 30 after a refused password or right away when the settings change. Presses wait up to 3 seconds for OBS's answer, and OBS's refusal comes back as the `pressResult` error. OBS control is off until turned on in the desktop app.
 
 **Meters.** A phone watches only the meters on the page it shows, and none while editing. The PC reads levels only while some phone watches them. Each level array has one entry per channel of the strip or bus (2 for hardware strips, 8 for virtual strips and buses), in dB with a floor of −60. Input strips report post-mute levels.
 
 ## Security notes
 
-- **Protocol version 2** added the library, arrangements and Voicemeeter. A phone refuses a PC whose `serverHello` carries another version and tells the user to update. The pairing QR code is unchanged (`v=1`).
+- **Protocol version 3** added OBS controls and `controlState.obsAvailable`. **Version 2** added the library, arrangements and Voicemeeter. A phone refuses a PC whose `serverHello` carries another version and tells the user to update. The pairing QR code is unchanged (`v=1`).
 - **The pairing proof is not a PAKE.** The PC proves knowledge of the code first, so anyone on the LAN who connects while a window is open gets one HMAC they could attack offline. With an 80-bit code this is impractical, and the window is short-lived and single-use.
 - **Revoking a phone** is done in the PC's Devices list. This deletes its secret and drops its session. "Forget this PC" on the phone only clears the phone's copy.
 - **Elevated windows.** Windows blocks synthetic input to elevated (administrator) windows unless the core itself runs elevated, because of UIPI. Hotkeys aimed at such windows silently do nothing.

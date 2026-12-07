@@ -3,6 +3,8 @@
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use relay_model::arrangement::{MAX_COLS, MAX_ROWS, MIN_COLS, MIN_ROWS};
+use relay_model::ipc::OBS_DEFAULT_PORT;
+use relay_obs::ObsConfig;
 use relay_model::{ipc::DeviceInfo, Action, Arrangement, Control, ControlKind, Library, Page, Widget};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -60,6 +62,46 @@ pub struct Settings {
     pub server_id: Uuid,
     pub server_name: String,
     pub port: u16,
+    #[serde(default)]
+    pub obs: ObsSettings,
+}
+
+/// How to reach OBS. The password is DPAPI-protected, then base64.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObsSettings {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_password: Option<String>,
+}
+
+impl Default for ObsSettings {
+    fn default() -> Self {
+        Self { enabled: false, host: "127.0.0.1".into(), port: OBS_DEFAULT_PORT, protected_password: None }
+    }
+}
+
+impl ObsSettings {
+    /// Stores `password`, protected; an empty one clears it.
+    pub fn set_password(&mut self, password: &str) -> Result<()> {
+        self.protected_password = if password.is_empty() {
+            None
+        } else {
+            Some(B64.encode(relay_net::protect::protect(password.as_bytes())?))
+        };
+        Ok(())
+    }
+
+    pub fn password(&self) -> Option<String> {
+        let sealed = B64.decode(self.protected_password.as_deref()?).ok()?;
+        String::from_utf8(relay_net::protect::unprotect(&sealed).ok()?).ok()
+    }
+
+    pub fn config(&self) -> ObsConfig {
+        ObsConfig { enabled: self.enabled, host: self.host.clone(), port: self.port, password: self.password() }
+    }
 }
 
 impl Settings {
@@ -72,6 +114,7 @@ impl Settings {
             server_id: Uuid::new_v4(),
             server_name: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "My PC".into()),
             port: relay_net::DEFAULT_PORT,
+            obs: ObsSettings::default(),
         };
         write_json(&path, &s)?;
         Ok(s)
@@ -228,6 +271,26 @@ pub struct DevicesFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn obs_password_round_trip() {
+        let mut obs = ObsSettings::default();
+        assert_eq!(obs.config().password, None);
+        obs.set_password("hunter2").unwrap();
+        assert!(!obs.protected_password.as_deref().unwrap().contains("hunter2"));
+        assert_eq!(obs.config().password.as_deref(), Some("hunter2"));
+        obs.set_password("").unwrap();
+        assert_eq!(obs.protected_password, None);
+    }
+
+    #[test]
+    fn settings_without_obs_still_load() {
+        let s: Settings = serde_json::from_str(
+            r#"{"serverId":"11111111-2222-4333-8444-555555555555","serverName":"PC","port":47130}"#,
+        )
+        .unwrap();
+        assert_eq!(s.obs, ObsSettings::default());
+    }
 
     #[test]
     fn device_secret_round_trip() {
