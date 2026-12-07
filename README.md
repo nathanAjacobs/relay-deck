@@ -4,6 +4,7 @@ A Stream Deck–style controller for Windows. Create controls on your PC, then p
 
 **Controls** are made in the desktop app:
 - **Button:** presses a hotkey, meaning modifiers (Ctrl, Alt, Shift, Win) plus one key. Media and volume keys are included.
+- **Program launcher:** runs a program on the PC with the arguments you give it, optionally in a chosen folder. It also opens documents, shortcuts and URLs.
 - **Voicemeeter channel strip:** a gain fader for an input strip or output bus, with mute, solo, mono and routing buttons (A1–A5, B1–B3 as your edition has them) and an optional level meter.
 - **Voicemeeter mute:** toggles a strip's or bus's mute.
 - **Voicemeeter level meter:** shows a strip's or bus's level.
@@ -22,7 +23,7 @@ OBS controls need OBS Studio 28 or later with its WebSocket server on (**Tools �
 
 | Path | What it is |
 |---|---|
-| `core/` | Rust workspace. It builds `relay-deck-core.exe`, the background service that owns the controls and arrangements, pairing, the TLS server, hotkey injection and the Voicemeeter and OBS links. |
+| `core/` | Rust workspace. It builds `relay-deck-core.exe`, the background service that owns the controls and arrangements, pairing, the TLS server, hotkey injection, program launches and the Voicemeeter and OBS links. |
 | `apps/desktop/` | Flutter Windows app: the control editor and device management. It talks to the core over a named pipe. |
 | `apps/mobile/` | Flutter Android/iOS app: pairs with the PC, and places and runs the widgets. |
 | `packages/relay_protocol/` | Dart package shared by both apps: models, framing, crypto, and the phone-side client. |

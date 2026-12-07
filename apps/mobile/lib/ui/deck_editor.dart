@@ -8,6 +8,7 @@ import 'control_tiles.dart';
 import 'deck_grid.dart';
 
 IconData controlIcon(ControlKind kind) => switch (kind) {
+  ButtonKind(action: LaunchAction()) => Icons.launch,
   ButtonKind() => Icons.smart_button,
   VmGainKind() => Icons.tune,
   VmMuteKind() => Icons.volume_off,

@@ -14,6 +14,11 @@ pub const GAIN_MIN_DB: f64 = -60.0;
 pub const GAIN_MAX_DB: f64 = 12.0;
 /// Longest OBS scene or source name a control may name.
 pub const MAX_OBS_NAME_CHARS: usize = 256;
+/// Longest program path or working folder a launch button may name.
+pub const MAX_PATH_CHARS: usize = 1024;
+/// Longest argument string a launch button may pass (Windows caps a whole
+/// command line at 32,767 characters).
+pub const MAX_ARGUMENTS_CHARS: usize = 8192;
 /// `controlState` key of an OBS scene, record or stream control: 1 while
 /// that scene is on program, or while recording or live.
 pub const OBS_ACTIVE: &str = "active";
@@ -71,6 +76,17 @@ pub enum ControlKind {
 pub enum Action {
     /// Press `modifiers` + `key` together, then release them.
     Hotkey { modifiers: Vec<Modifier>, key: String },
+    /// Start a program, as the Run dialog would: `program` is an executable,
+    /// a document, a shortcut or a URL, found on `PATH` if it is a bare name.
+    /// `arguments` is passed as typed, quotes and all. `workingDir`, when not
+    /// empty, is the folder it starts in; otherwise the program's own folder.
+    Launch {
+        program: String,
+        #[serde(default)]
+        arguments: String,
+        #[serde(default)]
+        working_dir: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -235,6 +251,8 @@ pub enum LibraryError {
     DuplicateModifier(String),
     #[error("\"{0}\" points at a Voicemeeter strip or bus that does not exist")]
     BadTarget(String),
+    #[error("\"{0}\" needs a program of 1 to {MAX_PATH_CHARS} characters, arguments of at most {MAX_ARGUMENTS_CHARS} and a working folder of at most {MAX_PATH_CHARS}")]
+    BadLaunch(String),
     #[error("\"{0}\" needs an OBS scene or source name of 1 to {MAX_OBS_NAME_CHARS} characters")]
     BadObsName(String),
 }
@@ -290,6 +308,15 @@ impl Library {
                     let unique: HashSet<_> = modifiers.iter().collect();
                     if unique.len() != modifiers.len() {
                         return Err(LibraryError::DuplicateModifier(c.label.clone()));
+                    }
+                }
+                ControlKind::Button { action: Action::Launch { program, arguments, working_dir } } => {
+                    if program.trim().is_empty()
+                        || program.chars().count() > MAX_PATH_CHARS
+                        || arguments.chars().count() > MAX_ARGUMENTS_CHARS
+                        || working_dir.chars().count() > MAX_PATH_CHARS
+                    {
+                        return Err(LibraryError::BadLaunch(c.label.clone()));
                     }
                 }
                 ControlKind::ObsScene { scene: name } | ControlKind::ObsMute { input: name } => {
@@ -396,5 +423,16 @@ mod tests {
         let mut c = button("A");
         c.kind = ControlKind::ObsVisibility { scene: "Game".into(), source: "".into() };
         assert!(matches!(lib(vec![c]).validate(), Err(LibraryError::BadObsName(_))));
+
+        let launch = |program: &str, arguments: &str| {
+            let mut c = button("A");
+            c.kind = ControlKind::Button {
+                action: Action::Launch { program: program.into(), arguments: arguments.into(), working_dir: String::new() },
+            };
+            lib(vec![c]).validate()
+        };
+        assert!(matches!(launch(" ", ""), Err(LibraryError::BadLaunch(_))));
+        assert!(matches!(launch("x.exe", &"a".repeat(MAX_ARGUMENTS_CHARS + 1)), Err(LibraryError::BadLaunch(_))));
+        launch("notepad.exe", r#""C:\notes\to do.txt""#).unwrap();
     }
 }

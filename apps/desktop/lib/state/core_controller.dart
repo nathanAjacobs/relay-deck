@@ -188,7 +188,8 @@ class CoreController extends ChangeNotifier {
   /// A label for a new control: for Voicemeeter, the strip's or bus's name as
   /// Voicemeeter shows it, if it is running; for OBS, the scene or source.
   String defaultLabel(ControlKind kind) => switch (kind) {
-    ButtonKind() => 'New button',
+    ButtonKind(action: HotkeyAction()) => 'New hotkey',
+    ButtonKind(action: LaunchAction()) => 'New program',
     ObsSceneKind(:final scene) => scene,
     ObsRecordKind() => 'Record',
     ObsStreamKind() => 'Go live',

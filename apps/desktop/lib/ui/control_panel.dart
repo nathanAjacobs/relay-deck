@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'package:file_selector/file_selector.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -72,7 +75,8 @@ class _EditorState extends State<_Editor> {
       padding: const EdgeInsets.all(20),
       children: [
         Text(switch (kind) {
-          ButtonKind() => 'Button',
+          ButtonKind(action: HotkeyAction()) => 'Hotkey',
+          ButtonKind(action: LaunchAction()) => 'Program launcher',
           VmGainKind() => 'Voicemeeter channel strip',
           VmMuteKind() => 'Voicemeeter mute',
           VmMeterKind() => 'Voicemeeter level meter',
@@ -107,13 +111,19 @@ class _EditorState extends State<_Editor> {
         const SizedBox(height: 24),
         ...switch (kind) {
           ButtonKind(:final action) => [
-            Text('Hotkey', style: text.titleSmall),
+            Text(action is LaunchAction ? 'Program to run when tapped' : 'Shortcut to press when tapped', style: text.titleSmall),
             const SizedBox(height: 8),
-            HotkeyEditor(
-              action: action as HotkeyAction,
-              keys: widget.controller.keys,
-              onChanged: (a) => _update(c.copyWith(kind: ButtonKind(a))),
-            ),
+            switch (action) {
+              HotkeyAction() => HotkeyEditor(
+                action: action,
+                keys: widget.controller.keys,
+                onChanged: (a) => _update(c.copyWith(kind: ButtonKind(a))),
+              ),
+              LaunchAction() => LaunchEditor(
+                action: action,
+                onChanged: (a) => _update(c.copyWith(kind: ButtonKind(a))),
+              ),
+            },
           ],
           VmKind(:final target) => [
             Text(kind is VmMeterKind ? 'Strip or bus to show' : 'Strip or bus to control', style: text.titleSmall),
@@ -211,15 +221,20 @@ class _EditorState extends State<_Editor> {
           ],
           ObsRecordKind() => [_obsHint(context, 'Starts recording, or stops it. It lights up while OBS is recording.')],
           ObsStreamKind() => [
-            _obsHint(context, 'Starts streaming, or stops it. It lights up while you are live, so place it where it is not tapped by accident.'),
+            _obsHint(
+              context,
+              'Starts streaming, or stops it. It lights up while you are live, so place it where it is not tapped by accident.',
+            ),
           ],
         },
         const SizedBox(height: 24),
         Row(
           children: [
-            if (kind case ButtonKind(:final HotkeyAction action))
+            if (kind case ButtonKind(:final action))
               OutlinedButton.icon(
-                onPressed: () => _test(context, action),
+                onPressed: action is LaunchAction && action.program.trim().isEmpty
+                    ? null
+                    : () => _test(context, action),
                 icon: const Icon(Icons.play_arrow),
                 label: const Text('Test'),
               ),
@@ -234,7 +249,9 @@ class _EditorState extends State<_Editor> {
         ),
         const SizedBox(height: 8),
         Text(switch (kind) {
-          ButtonKind() => 'Test presses the hotkey after 3 seconds, so you can switch to the window it is meant for.',
+          ButtonKind(action: HotkeyAction()) =>
+            'Test presses the hotkey after 3 seconds, so you can switch to the window it is meant for.',
+          ButtonKind(action: LaunchAction()) => 'Test runs the program on this PC now.',
           _ => 'Deleting a control also removes it from every phone.',
         }, style: text.bodySmall),
       ],
@@ -251,12 +268,14 @@ class _EditorState extends State<_Editor> {
     ),
   );
 
-  Future<void> _test(BuildContext context, HotkeyAction action) async {
+  Future<void> _test(BuildContext context, ButtonAction action) async {
     final messenger = ScaffoldMessenger.of(context);
-    messenger.showSnackBar(
-      SnackBar(content: Text('Pressing ${action.describe()} in 3 seconds…'), duration: const Duration(seconds: 3)),
-    );
-    await Future<void>.delayed(const Duration(seconds: 3));
+    if (action is HotkeyAction) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Pressing ${action.describe()} in 3 seconds…'), duration: const Duration(seconds: 3)),
+      );
+      await Future<void>.delayed(const Duration(seconds: 3));
+    }
     try {
       await widget.controller.test(action);
     } catch (e) {
@@ -418,6 +437,139 @@ class _Swatch extends StatelessWidget {
   }
 }
 
+/// The program to run, its arguments and the folder it starts in.
+class LaunchEditor extends StatefulWidget {
+  const LaunchEditor({super.key, required this.action, required this.onChanged});
+  final LaunchAction action;
+  final ValueChanged<LaunchAction> onChanged;
+
+  @override
+  State<LaunchEditor> createState() => _LaunchEditorState();
+}
+
+class _LaunchEditorState extends State<LaunchEditor> {
+  late final _program = TextEditingController(text: widget.action.program);
+  late final _arguments = TextEditingController(text: widget.action.arguments);
+  late final _workingDir = TextEditingController(text: widget.action.workingDir);
+
+  @override
+  void dispose() {
+    _program.dispose();
+    _arguments.dispose();
+    _workingDir.dispose();
+    super.dispose();
+  }
+
+  /// The folder a picker opens in: where the given path is, if it exists.
+  static String? _folderOf(String path, {bool isFolder = false}) {
+    final p = path.trim().replaceAll('"', '');
+    if (p.isEmpty || !p.startsWith(RegExp(r'[A-Za-z]:\\|\\\\'))) return null;
+    final dir = isFolder ? p : File(p).parent.path;
+    return Directory(dir).existsSync() ? dir : null;
+  }
+
+  Future<void> _pickProgram() async {
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'Programs', extensions: ['exe', 'bat', 'cmd', 'lnk', 'url']),
+        XTypeGroup(label: 'All files'),
+      ],
+      initialDirectory: _folderOf(widget.action.program),
+      confirmButtonText: 'Choose',
+    );
+    if (file == null || !mounted) return;
+    _program.text = file.path;
+    widget.onChanged(widget.action.copyWith(program: file.path));
+  }
+
+  Future<void> _pickFolder() async {
+    final dir = await getDirectoryPath(
+      initialDirectory: _folderOf(widget.action.workingDir, isFolder: true) ?? _folderOf(widget.action.program),
+      confirmButtonText: 'Choose',
+    );
+    if (dir == null || !mounted) return;
+    _workingDir.text = dir;
+    widget.onChanged(widget.action.copyWith(workingDir: dir));
+  }
+
+  /// A text field with a Browse button beside it.
+  Widget _withBrowse(Widget field, String tooltip, VoidCallback onBrowse) => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Expanded(child: field),
+      const SizedBox(width: 8),
+      Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: OutlinedButton.icon(
+          onPressed: onBrowse,
+          icon: const Icon(Icons.folder_open),
+          label: const Text('Browse…'),
+          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
+        ).withTooltip(tooltip),
+      ),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final a = widget.action;
+    final empty = a.program.trim().isEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _withBrowse(
+          TextField(
+            controller: _program,
+            maxLength: maxPathChars,
+            decoration: InputDecoration(
+              labelText: 'Program',
+              hintText: r'C:\Program Files\obs-studio\bin\64bit\obs64.exe',
+              helperText: 'A path, a name on PATH like notepad, a document, a shortcut or a URL.',
+              errorText: empty ? 'Enter the program to run.' : null,
+              border: const OutlineInputBorder(),
+            ),
+            onChanged: (v) => widget.onChanged(a.copyWith(program: v)),
+          ),
+          'Choose a program or file',
+          _pickProgram,
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _arguments,
+          maxLength: maxArgumentsChars,
+          decoration: const InputDecoration(
+            labelText: 'Arguments',
+            hintText: '--startrecording --scene "Gameplay"',
+            helperText: 'Passed as typed. Quote an argument that has spaces.',
+            border: OutlineInputBorder(),
+          ),
+          onChanged: (v) => widget.onChanged(widget.action.copyWith(arguments: v)),
+        ),
+        const SizedBox(height: 8),
+        _withBrowse(
+          TextField(
+            controller: _workingDir,
+            maxLength: maxPathChars,
+            decoration: const InputDecoration(
+              labelText: 'Start in (optional)',
+              helperText: "Leave empty to start in the program's own folder.",
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (v) => widget.onChanged(widget.action.copyWith(workingDir: v)),
+          ),
+          'Choose the folder it starts in',
+          _pickFolder,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          r'You can also paste a path. Variables like %USERPROFILE% work in the program and folder.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+}
+
 /// Modifier chips, a key picker and a "record" field.
 class HotkeyEditor extends StatefulWidget {
   const HotkeyEditor({super.key, required this.action, required this.keys, required this.onChanged});
@@ -539,4 +691,8 @@ class _HotkeyEditorState extends State<HotkeyEditor> {
       ],
     );
   }
+}
+
+extension on Widget {
+  Widget withTooltip(String message) => Tooltip(message: message, child: this);
 }

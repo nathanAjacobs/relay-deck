@@ -2,7 +2,7 @@
 
 Relay Deck has three parts:
 
-- **Core** (`relay-deck-core.exe`, Rust): runs as the logged-in Windows user. It owns the control library, each phone's arrangement, the paired phones, the TLS server, hotkey injection and the links to Voicemeeter and OBS.
+- **Core** (`relay-deck-core.exe`, Rust): runs as the logged-in Windows user. It owns the control library, each phone's arrangement, the paired phones, the TLS server, hotkey injection, program launches and the links to Voicemeeter and OBS.
 - **Desktop GUI** (Flutter): edits the control library. It talks to the core over a local named pipe.
 - **Mobile app** (Flutter): places the library's controls as widgets on its own pages, and asks the core to press buttons and move faders, over TLS on the local network.
 
@@ -21,7 +21,7 @@ The deck is split in two, like widgets on an Android home screen:
 
   | Kind | What it does | Value |
   |---|---|---|
-  | `button` | presses a hotkey on the PC | none |
+  | `button` | runs its `action` on the PC: `hotkey` presses `modifiers` + `key`; `launch` starts `program` (a path, a name on `PATH`, a document, a shortcut or a URL) with `arguments` passed as typed, in `workingDir` or else the program's own folder | none |
   | `vmGain` | a channel strip: the gain fader with the strip's or bus's buttons; `meter: true` draws its level beside it | `gain` in dB (−60 to +12), and each button 0 or 1 |
   | `vmMute` | toggles a strip's or bus's mute | `mute`: 0 or 1 |
   | `vmMeter` | shows a strip's or bus's level, read-only | none |
@@ -183,7 +183,8 @@ phone → ping   PC → pong                  // every 15 s; the PC drops sessio
 
 ## Security notes
 
-- **Protocol version 3** added OBS controls and `controlState.obsAvailable`. **Version 2** added the library, arrangements and Voicemeeter. A phone refuses a PC whose `serverHello` carries another version and tells the user to update. The pairing QR code is unchanged (`v=1`).
+- **Protocol version 4** added the `launch` button action. **Version 3** added OBS controls and `controlState.obsAvailable`. **Version 2** added the library, arrangements and Voicemeeter. A phone refuses a PC whose `serverHello` carries another version and tells the user to update. The pairing QR code is unchanged (`v=1`).
 - **The pairing proof is not a PAKE.** The PC proves knowledge of the code first, so anyone on the LAN who connects while a window is open gets one HMAC they could attack offline. With an 80-bit code this is impractical, and the window is short-lived and single-use.
 - **Revoking a phone** is done in the PC's Devices list. This deletes its secret and drops its session. "Forget this PC" on the phone only clears the phone's copy.
 - **Elevated windows.** Windows blocks synthetic input to elevated (administrator) windows unless the core itself runs elevated, because of UIPI. Hotkeys aimed at such windows silently do nothing.
+- **Program launches.** A launch button runs whatever program the PC's owner set in the library, as the logged-in user. A phone can only press it; it cannot choose the program or its arguments. A program that asks for administrator rights shows the UAC prompt on the PC.

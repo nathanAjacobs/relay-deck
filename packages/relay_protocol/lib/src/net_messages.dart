@@ -4,7 +4,7 @@ library;
 import 'arrangement.dart';
 import 'library.dart';
 
-const int protocolVersion = 3;
+const int protocolVersion = 4;
 
 /// Largest network frame payload, in bytes.
 const int maxNetFrame = 256 * 1024;

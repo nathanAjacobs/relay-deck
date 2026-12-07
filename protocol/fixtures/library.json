@@ -8,6 +8,12 @@
       "kind": { "type": "button", "action": { "type": "hotkey", "modifiers": ["ctrl", "shift"], "key": "Esc" } }
     },
     {
+      "id": "829304b5-c6d7-4e85-b9a0-b1c2d3e4f5a6",
+      "label": "Notes",
+      "color": "#F59E0B",
+      "kind": { "type": "button", "action": { "type": "launch", "program": "C:\\Windows\\notepad.exe", "arguments": "\"C:\\Users\\Public\\to do.txt\"", "workingDir": "" } }
+    },
+    {
       "id": "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d",
       "label": "Mic",
       "color": "#22C55E",

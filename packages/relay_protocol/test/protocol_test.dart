@@ -19,6 +19,7 @@ void main() {
       expect(deep.equals(library.toJson(), json), isTrue);
       expect(library.controls.first.kind.describe(), 'Ctrl + Shift + Esc');
       expect([for (final c in library.controls) c.kind.describe()].skip(1), [
+        r'Run notepad.exe "C:\Users\Public\to do.txt"',
         'Strip 1 channel strip',
         'Strip 1 mute',
         'Bus 3 level',
@@ -28,7 +29,11 @@ void main() {
         'OBS mute "Desktop Audio"',
         'OBS show/hide "Webcam" in "Gameplay"',
       ]);
-      expect([for (final c in library.controls) c.hasMeter], [false, true, false, true, false, false, false, false, false]);
+      expect([for (final c in library.controls) c.hasMeter], [false, false, true, false, true, false, false, false, false, false]);
+      final launch = (library.controls[1].kind as ButtonKind).action as LaunchAction;
+      expect(launch.programName, 'notepad.exe');
+      expect(const LaunchAction(program: 'https://example.com/a').programName, 'https://example.com/a');
+      expect(ButtonAction.fromJson({'type': 'launch', 'program': 'notepad'}), const LaunchAction(program: 'notepad'));
       expect([for (final c in library.controls) c.kind is ObsKind].where((o) => o), hasLength(5));
     });
 

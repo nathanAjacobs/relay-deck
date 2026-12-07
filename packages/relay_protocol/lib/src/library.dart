@@ -11,6 +11,12 @@ const int vmMaxIndex = 7;
 const double gainMinDb = -60;
 const double gainMaxDb = 12;
 
+/// Longest program path or working folder a launch button may name.
+const int maxPathChars = 1024;
+
+/// Longest argument string a launch button may pass.
+const int maxArgumentsChars = 8192;
+
 /// Longest OBS scene or source name a control may name.
 const int maxObsNameChars = 256;
 
@@ -29,7 +35,7 @@ enum Modifier {
       Modifier.values.firstWhere((m) => m.name == s, orElse: () => throw FormatException('unknown modifier $s'));
 }
 
-/// What a button does. Only hotkeys for now.
+/// What a button does: press a hotkey or start a program.
 sealed class ButtonAction {
   const ButtonAction();
 
@@ -41,6 +47,11 @@ sealed class ButtonAction {
     'hotkey' => HotkeyAction(
       modifiers: [for (final m in json['modifiers'] as List) Modifier.fromJson(m as String)],
       key: json['key'] as String,
+    ),
+    'launch' => LaunchAction(
+      program: json['program'] as String,
+      arguments: json['arguments'] as String? ?? '',
+      workingDir: json['workingDir'] as String? ?? '',
     ),
     final t => throw FormatException('unknown action type $t'),
   };
@@ -75,6 +86,47 @@ class HotkeyAction extends ButtonAction {
 
   @override
   int get hashCode => Object.hash(key, Object.hashAll(sortedModifiers));
+}
+
+/// Starts a program on the PC, as the Run dialog would: an executable, a
+/// document, a shortcut or a URL.
+class LaunchAction extends ButtonAction {
+  const LaunchAction({required this.program, this.arguments = '', this.workingDir = ''});
+
+  /// A path, or a bare name found on `PATH`, e.g. `notepad`.
+  final String program;
+
+  /// Passed as typed, quotes and all.
+  final String arguments;
+
+  /// The folder it starts in. Empty means the program's own folder.
+  final String workingDir;
+
+  /// The file name without its folder, e.g. `obs64.exe`.
+  String get programName {
+    final p = program.trim().replaceAll('"', '');
+    final i = p.lastIndexOf(RegExp(r'[\\/]'));
+    return i < 0 || p.contains('://') ? p : p.substring(i + 1);
+  }
+
+  @override
+  String describe() => arguments.trim().isEmpty ? 'Run $programName' : 'Run $programName ${arguments.trim()}';
+
+  @override
+  Map<String, dynamic> toJson() => {'type': 'launch', 'program': program, 'arguments': arguments, 'workingDir': workingDir};
+
+  LaunchAction copyWith({String? program, String? arguments, String? workingDir}) => LaunchAction(
+    program: program ?? this.program,
+    arguments: arguments ?? this.arguments,
+    workingDir: workingDir ?? this.workingDir,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is LaunchAction && other.program == program && other.arguments == arguments && other.workingDir == workingDir;
+
+  @override
+  int get hashCode => Object.hash(program, arguments, workingDir);
 }
 
 enum VmChannelKind {

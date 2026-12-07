@@ -2,10 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:relay_deck_desktop/ipc/core_client.dart';
+import 'package:relay_deck_desktop/ui/control_panel.dart';
 import 'package:relay_deck_desktop/main.dart';
 import 'package:relay_deck_desktop/state/core_controller.dart';
 import 'package:relay_protocol/relay_protocol.dart';
@@ -59,9 +62,29 @@ class FakeCore implements CoreApi {
   }
 }
 
+/// Answers file and folder pickers without a dialog, and records what they asked for.
+class FakeFileSelector extends FileSelectorPlatform with MockPlatformInterfaceMixin {
+  FakeFileSelector({this.file, this.folder});
+  final String? file;
+  final String? folder;
+  final asked = <String>[];
+
+  @override
+  Future<XFile?> openFile({List<XTypeGroup>? acceptedTypeGroups, String? initialDirectory, String? confirmButtonText}) async {
+    asked.add('file: ${acceptedTypeGroups?.map((g) => g.label).join(', ')}');
+    return file == null ? null : XFile(file!);
+  }
+
+  @override
+  Future<String?> getDirectoryPath({String? initialDirectory, String? confirmButtonText}) async {
+    asked.add('folder');
+    return folder;
+  }
+}
+
 void main() {
   Future<CoreController> startApp(WidgetTester tester, FakeCore core) async {
-    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.physicalSize = const Size(1400, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final controller = CoreController(connect: () async => core);
@@ -84,9 +107,12 @@ void main() {
 
     await tester.tap(find.text('Add control'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Button'));
+    await tester.tap(find.text('Hotkey'));
     await tester.pumpAndSettle();
-    expect(find.text('New button'), findsWidgets);
+    expect(find.text('New hotkey'), findsWidgets);
+    // A hotkey's editor has no way to turn it into a program launcher.
+    expect(find.text('Shortcut to press when tapped'), findsOneWidget);
+    expect(find.text('Program'), findsNothing);
     expect(controller.dirty, isTrue);
 
     await tester.enterText(find.widgetWithText(TextField, 'Label'), 'Copy');
@@ -106,6 +132,52 @@ void main() {
     expect(find.text('Pixel 9'), findsOneWidget);
     expect(find.textContaining('Connected'), findsOneWidget);
 
+    controller.dispose();
+  });
+
+  testWidgets('a program launcher takes a program, arguments and a folder', (tester) async {
+    final core = FakeCore();
+    final controller = await startApp(tester, core);
+
+    await tester.tap(find.text('Add control'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Program launcher'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter the program to run.'), findsOneWidget);
+
+    await tester.enterText(find.widgetWithText(TextField, 'Program'), r'"C:\Tools\app.exe"');
+    await tester.enterText(find.widgetWithText(TextField, 'Arguments'), '--mode "quiet run"');
+    await tester.enterText(find.widgetWithText(TextField, 'Start in (optional)'), r'D:\work');
+    await tester.pumpAndSettle();
+    const expected = LaunchAction(program: r'"C:\Tools\app.exe"', arguments: '--mode "quiet run"', workingDir: r'D:\work');
+    expect(controller.selected!.kind, isA<ButtonKind>().having((k) => k.action, 'action', expected));
+    expect(find.text('Run app.exe --mode "quiet run"'), findsOneWidget);
+
+    // A program launcher's editor has no hotkey fields.
+    expect(find.text('New program'), findsWidgets);
+    expect(find.byType(HotkeyEditor), findsNothing);
+
+    await tester.tap(find.text('Test'));
+    await tester.pumpAndSettle();
+    expect(core.calls, contains(IpcMethods.testButton));
+
+    // Browse fills the fields from the pickers; a cancelled picker changes nothing.
+    final picker = FakeFileSelector(file: r'C:\Games\Foo\foo.exe', folder: r'C:\Games\Saves');
+    FileSelectorPlatform.instance = picker;
+    await tester.tap(find.text('Browse…').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Browse…').last);
+    await tester.pumpAndSettle();
+    expect(picker.asked, ['file: Programs, All files', 'folder']);
+    expect(
+      (controller.selected!.kind as ButtonKind).action,
+      const LaunchAction(program: r'C:\Games\Foo\foo.exe', arguments: '--mode "quiet run"', workingDir: r'C:\Games\Saves'),
+    );
+    expect(find.widgetWithText(TextField, r'C:\Games\Foo\foo.exe'), findsOneWidget);
+    FileSelectorPlatform.instance = FakeFileSelector();
+    await tester.tap(find.text('Browse…').first);
+    await tester.pumpAndSettle();
+    expect((controller.selected!.kind as ButtonKind).action, isA<LaunchAction>().having((a) => a.program, 'program', r'C:\Games\Foo\foo.exe'));
     controller.dispose();
   });
 

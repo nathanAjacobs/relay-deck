@@ -49,7 +49,8 @@ Future<void> _save(BuildContext context, CoreController c) async {
 }
 
 IconData controlIcon(ControlKind kind) => switch (kind) {
-  ButtonKind() => Icons.smart_button,
+  ButtonKind(action: LaunchAction()) => Icons.launch,
+  ButtonKind() => Icons.keyboard,
   VmGainKind() => Icons.tune,
   VmMuteKind() => Icons.volume_off,
   VmMeterKind() => Icons.graphic_eq,
@@ -118,7 +119,8 @@ class _AddMenu extends StatelessWidget {
     );
     return MenuAnchor(
       menuChildren: [
-        item('Button', const ButtonKind(HotkeyAction(modifiers: [Modifier.ctrl], key: 'C'))),
+        item('Hotkey', const ButtonKind(HotkeyAction(modifiers: [Modifier.ctrl], key: 'C'))),
+        item('Program launcher', const ButtonKind(LaunchAction(program: ''))),
         const Divider(),
         item('Voicemeeter channel strip', const VmGainKind(VmTarget.strip(0))),
         item('Voicemeeter mute', const VmMuteKind(VmTarget.strip(0))),

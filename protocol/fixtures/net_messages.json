@@ -1,5 +1,5 @@
 [
-  { "type": "serverHello", "protocolVersion": 3, "serverId": "11111111-2222-4333-8444-555555555555", "serverName": "Desk PC", "nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=" },
+  { "type": "serverHello", "protocolVersion": 4, "serverId": "11111111-2222-4333-8444-555555555555", "serverName": "Desk PC", "nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=" },
   { "type": "pairRequest", "clientNonce": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", "deviceName": "Pixel 9", "platform": "android" },
   { "type": "pairChallenge", "proof": "MLKV3BUHRvUaKxDyPF1gavy3ibrtdnH2wcQSDWysbD0=" },
   { "type": "pairConfirm", "proof": "lGAZxK+gQWdJxVNeJRf9gTFBQXXj0roeAFVM62BRHeY=" },
