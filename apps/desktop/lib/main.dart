@@ -1,10 +1,16 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:window_manager/window_manager.dart';
 
 import 'state/core_controller.dart';
 import 'ui/home.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  // The app draws its own title bar (_TitleBar in ui/home.dart), so hide the system one.
+  WindowManager.instance.getCurrent()
+    ?..titleBarStyle = TitleBarStyle.hidden
+    ..minimumSize = const Size(800, 500).toNative();
   runApp(
     ChangeNotifierProvider(
       create: (_) => CoreController()..start(),

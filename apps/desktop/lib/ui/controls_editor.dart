@@ -159,9 +159,11 @@ class _ControlList extends StatelessWidget {
     return ReorderableListView.builder(
       padding: const EdgeInsets.all(16),
       itemCount: controls.length,
+      buildDefaultDragHandles: false,
       onReorderItem: controller.moveControl,
       itemBuilder: (context, i) => _ControlTile(
         key: ValueKey(controls[i].id),
+        index: i,
         control: controls[i],
         audio: controller.audio,
         obs: controller.obs,
@@ -175,12 +177,14 @@ class _ControlList extends StatelessWidget {
 class _ControlTile extends StatelessWidget {
   const _ControlTile({
     super.key,
+    required this.index,
     required this.control,
     required this.audio,
     required this.obs,
     required this.selected,
     required this.onTap,
   });
+  final int index;
   final DeckControl control;
   final AudioStatus audio;
   final ObsStatus obs;
@@ -205,7 +209,7 @@ class _ControlTile extends StatelessWidget {
           }
         : null;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8, right: 24),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Card(
         margin: EdgeInsets.zero,
         clipBehavior: Clip.antiAlias,
@@ -226,12 +230,24 @@ class _ControlTile extends StatelessWidget {
             VmKind() when channel != null => '${kind.describe()} · ${channel.display}',
             _ => kind.describe(),
           }),
-          trailing: missing || obsMissing != null
-              ? Tooltip(
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (missing || obsMissing != null)
+                Tooltip(
                   message: obsMissing ?? 'This ${audio.edition?.label ?? 'Voicemeeter'} has no ${(kind as VmKind).target}',
                   child: Icon(Icons.warning_amber, color: Theme.of(context).colorScheme.error),
-                )
-              : null,
+                ),
+              const SizedBox(width: 8),
+              ReorderableDragStartListener(
+                index: index,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.grab,
+                  child: Icon(Icons.drag_handle, color: Theme.of(context).colorScheme.outline),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

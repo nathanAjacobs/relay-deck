@@ -42,6 +42,7 @@ dependencies:
     path: ../../packages/relay_protocol
   path: ^1.9.1
   file_selector: ^1.1.0
+  window_manager: ^0.7.2
 
 dev_dependencies:
   flutter_test:
