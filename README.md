@@ -1,5 +1,7 @@
 # Relay Deck
 
+[![CI](https://github.com/nathanAjacobs/relay-deck/actions/workflows/ci.yml/badge.svg)](https://github.com/nathanAjacobs/relay-deck/actions/workflows/ci.yml)
+
 A Stream Deck–style controller for Windows. Create controls on your PC, then place and arrange them on your phone like home-screen widgets.
 
 **Controls** are made in the desktop app:
