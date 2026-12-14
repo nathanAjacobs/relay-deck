@@ -21,7 +21,7 @@ The deck is split in two, like widgets on an Android home screen:
 
   | Kind | What it does | Value |
   |---|---|---|
-  | `button` | runs its `action` on the PC: `hotkey` presses `modifiers` + `key`; `launch` starts `program` (a path, a name on `PATH`, a document, a shortcut or a URL) with `arguments` passed as typed, in `workingDir` or else the program's own folder | none |
+  | `button` | runs its `action` on the PC: `hotkey` presses `modifiers` + `key`; `launch` starts `program` (a path, a name on `PATH`, a document, a shortcut or a URL) with `arguments` passed as typed, in `workingDir` or else the program's own folder; `focus` brings to the front, restoring it if minimized, a window whose process is `program` (an executable name, `.exe` optional, or a full path) and whose title contains `title`, both ignoring case, an empty one matching any; pressed while a match is already in front, it brings the next match forward, so repeated presses cycle through them | none |
   | `vmGain` | a channel strip: the gain fader with the strip's or bus's buttons; `meter: true` draws its level beside it | `gain` in dB (−60 to +12), and each button 0 or 1 |
   | `vmMute` | toggles a strip's or bus's mute | `mute`: 0 or 1 |
   | `vmMeter` | shows a strip's or bus's level, read-only | none |
@@ -78,6 +78,7 @@ Both are tested against the same golden JSON in `protocol/fixtures`, so any drif
 | `getSupportedKeys` | none | `{ keys: [{name, group}] }` |
 | `saveLibrary` | `{ library }` | `{ library }`. The core validates the library, assigns the next version, saves it, drops widgets of deleted controls from every arrangement, and pushes the changes to phones. |
 | `testButton` | `{ action }` | `null`. The core runs the action on this PC. |
+| `listWindows` | none | `{ windows: [{title, path}] }`: the windows Alt+Tab shows, front first, for picking a `focus` button's window. `path` is the executable's, empty if Windows would not say. |
 | `startPairing` | none | `{ code, qrPayload, expiresAt }` |
 | `cancelPairing` | none | `null` |
 | `removeDevice` | `{ deviceId }` | `null`. The device's live session is dropped. |
@@ -183,7 +184,7 @@ phone → ping   PC → pong                  // every 15 s; the PC drops sessio
 
 ## Security notes
 
-- **Protocol version 4** added the `launch` button action. **Version 3** added OBS controls and `controlState.obsAvailable`. **Version 2** added the library, arrangements and Voicemeeter. A phone refuses a PC whose `serverHello` carries another version and tells the user to update. The pairing QR code is unchanged (`v=1`).
+- **Protocol version 5** added the `focus` button action. **Version 4** added the `launch` button action. **Version 3** added OBS controls and `controlState.obsAvailable`. **Version 2** added the library, arrangements and Voicemeeter. A phone refuses a PC whose `serverHello` carries another version and tells the user to update. The pairing QR code is unchanged (`v=1`).
 - **The pairing proof is not a PAKE.** The PC proves knowledge of the code first, so anyone on the LAN who connects while a window is open gets one HMAC they could attack offline. With an 80-bit code this is impractical, and the window is short-lived and single-use.
 - **Revoking a phone** is done in the PC's Devices list. This deletes its secret and drops its session. "Forget this PC" on the phone only clears the phone's copy.
 - **Elevated windows.** Windows blocks synthetic input to elevated (administrator) windows unless the core itself runs elevated, because of UIPI. Hotkeys aimed at such windows silently do nothing.

@@ -19,6 +19,8 @@ pub const MAX_PATH_CHARS: usize = 1024;
 /// Longest argument string a launch button may pass (Windows caps a whole
 /// command line at 32,767 characters).
 pub const MAX_ARGUMENTS_CHARS: usize = 8192;
+/// Longest window title text a focus button may look for.
+pub const MAX_TITLE_CHARS: usize = 256;
 /// `controlState` key of an OBS scene, record or stream control: 1 while
 /// that scene is on program, or while recording or live.
 pub const OBS_ACTIVE: &str = "active";
@@ -86,6 +88,18 @@ pub enum Action {
         arguments: String,
         #[serde(default)]
         working_dir: String,
+    },
+    /// Bring a window to the front, restoring it if minimized. A window
+    /// matches when its process is `program` (an executable name like
+    /// `chrome.exe`, `.exe` optional, or a full path) and its title contains
+    /// `title`, both ignoring case; an empty one matches any. When the front
+    /// window already matches, the next matching window comes forward, so
+    /// repeated taps cycle through them.
+    Focus {
+        #[serde(default)]
+        program: String,
+        #[serde(default)]
+        title: String,
     },
 }
 
@@ -253,6 +267,8 @@ pub enum LibraryError {
     BadTarget(String),
     #[error("\"{0}\" needs a program of 1 to {MAX_PATH_CHARS} characters, arguments of at most {MAX_ARGUMENTS_CHARS} and a working folder of at most {MAX_PATH_CHARS}")]
     BadLaunch(String),
+    #[error("\"{0}\" needs a program or window title to look for: a program of at most {MAX_PATH_CHARS} characters and a title of at most {MAX_TITLE_CHARS}")]
+    BadFocus(String),
     #[error("\"{0}\" needs an OBS scene or source name of 1 to {MAX_OBS_NAME_CHARS} characters")]
     BadObsName(String),
 }
@@ -317,6 +333,14 @@ impl Library {
                         || working_dir.chars().count() > MAX_PATH_CHARS
                     {
                         return Err(LibraryError::BadLaunch(c.label.clone()));
+                    }
+                }
+                ControlKind::Button { action: Action::Focus { program, title } } => {
+                    if (program.trim().is_empty() && title.trim().is_empty())
+                        || program.chars().count() > MAX_PATH_CHARS
+                        || title.chars().count() > MAX_TITLE_CHARS
+                    {
+                        return Err(LibraryError::BadFocus(c.label.clone()));
                     }
                 }
                 ControlKind::ObsScene { scene: name } | ControlKind::ObsMute { input: name } => {
@@ -434,5 +458,23 @@ mod tests {
         assert!(matches!(launch(" ", ""), Err(LibraryError::BadLaunch(_))));
         assert!(matches!(launch("x.exe", &"a".repeat(MAX_ARGUMENTS_CHARS + 1)), Err(LibraryError::BadLaunch(_))));
         launch("notepad.exe", r#""C:\notes\to do.txt""#).unwrap();
+
+        let focus = |program: &str, title: &str| {
+            let mut c = button("A");
+            c.kind = ControlKind::Button { action: Action::Focus { program: program.into(), title: title.into() } };
+            lib(vec![c]).validate()
+        };
+        assert!(matches!(focus(" ", ""), Err(LibraryError::BadFocus(_))));
+        assert!(matches!(focus("", &"a".repeat(MAX_TITLE_CHARS + 1)), Err(LibraryError::BadFocus(_))));
+        focus("chrome.exe", "").unwrap();
+        focus("", "Discord").unwrap();
+
+        // `program` and `title` may each be left out.
+        let action: Action = serde_json::from_str(r#"{"type":"focus","title":"Spotify"}"#).unwrap();
+        assert_eq!(action, Action::Focus { program: String::new(), title: "Spotify".into() });
+        assert_eq!(
+            serde_json::to_value(&action).unwrap(),
+            serde_json::json!({ "type": "focus", "program": "", "title": "Spotify" })
+        );
     }
 }

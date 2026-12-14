@@ -9,6 +9,7 @@ import 'deck_grid.dart';
 
 IconData controlIcon(ControlKind kind) => switch (kind) {
   ButtonKind(action: LaunchAction()) => Icons.launch,
+  ButtonKind(action: FocusAction()) => Icons.flip_to_front,
   ButtonKind() => Icons.smart_button,
   VmGainKind() => Icons.tune,
   VmMuteKind() => Icons.volume_off,

@@ -54,6 +54,7 @@ pub mod methods {
     pub const REMOVE_DEVICE: &str = "removeDevice";
     pub const RENAME_SERVER: &str = "renameServer";
     pub const SET_OBS_SETTINGS: &str = "setObsSettings";
+    pub const LIST_WINDOWS: &str = "listWindows";
 }
 
 pub mod events {
@@ -129,6 +130,23 @@ pub struct SaveLibraryParams {
 #[serde(rename_all = "camelCase")]
 pub struct TestButtonParams {
     pub action: crate::Action,
+}
+
+/// One open window, as `listWindows` lists it for a focus button to pick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowInfo {
+    pub title: String,
+    /// The executable's full path; empty if Windows would not say (an
+    /// elevated process, for one).
+    pub path: String,
+}
+
+/// Result of `listWindows`: the windows Alt+Tab would show, front first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowList {
+    pub windows: Vec<WindowInfo>,
 }
 
 /// Params of `removeDevice`.

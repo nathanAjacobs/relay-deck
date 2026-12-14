@@ -34,6 +34,13 @@ void main() {
       expect(launch.programName, 'notepad.exe');
       expect(const LaunchAction(program: 'https://example.com/a').programName, 'https://example.com/a');
       expect(ButtonAction.fromJson({'type': 'launch', 'program': 'notepad'}), const LaunchAction(program: 'notepad'));
+      expect(ButtonAction.fromJson({'type': 'focus', 'title': 'Spotify'}), const FocusAction(title: 'Spotify'));
+      expect(const FocusAction(program: r'"C:\Apps\obs64.exe"', title: 'OBS').describe(), 'Bring "OBS" (obs64.exe) to the front');
+      expect(const FocusAction().isComplete, isFalse);
+      const focus = FocusAction(program: 'Discord.exe');
+      expect(focus.describe(), 'Bring Discord.exe to the front');
+      expect(ButtonAction.fromJson(focus.toJson()), focus);
+      expect(const WindowInfo(title: 'x', path: r'C:\Apps\obs64.exe').programName, 'obs64.exe');
       expect([for (final c in library.controls) c.kind is ObsKind].where((o) => o), hasLength(5));
     });
 

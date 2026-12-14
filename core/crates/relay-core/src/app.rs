@@ -6,7 +6,7 @@ use relay_input::ActionExecutor;
 use relay_model::arrangement::{DEFAULT_COLS, DEFAULT_ROWS};
 use relay_model::ipc::{
     events, methods, DeviceInfo, IpcEvent, RemoveDeviceParams, RenameServerParams, SaveLibraryParams, ServerInfo,
-    SetObsSettingsParams, StateSnapshot, TestButtonParams,
+    SetObsSettingsParams, StateSnapshot, TestButtonParams, WindowList,
 };
 use relay_model::library::{GAIN_MAX_DB, GAIN_MIN_DB};
 use relay_model::wire::ControlValues;
@@ -378,6 +378,10 @@ impl relay_ipc::Handler for App {
                     .map_err(|e| e.to_string())?
                     .map_err(|e| e.to_string())?;
                 Ok(Value::Null)
+            }
+            methods::LIST_WINDOWS => {
+                let windows = tokio::task::spawn_blocking(relay_input::list_windows).await.map_err(|e| e.to_string())?;
+                Ok(json!(WindowList { windows }))
             }
             methods::START_PAIRING => Ok(json!(self.net().open_pairing())),
             methods::CANCEL_PAIRING => {

@@ -202,6 +202,14 @@ class CoreController extends ChangeNotifier {
   String defaultLabel(ControlKind kind) => switch (kind) {
     ButtonKind(action: HotkeyAction()) => 'New hotkey',
     ButtonKind(action: LaunchAction()) => 'New program',
+    ButtonKind(action: FocusAction(:final program, :final title)) => switch ((program.trim(), title.trim())) {
+      (_, final t) when t.isNotEmpty => t,
+      ('', _) => 'New window',
+      _ => () {
+        final name = (FocusAction(program: program)).programName;
+        return name.toLowerCase().endsWith('.exe') ? name.substring(0, name.length - 4) : name;
+      }(),
+    },
     ObsSceneKind(:final scene) => scene,
     ObsRecordKind() => 'Record',
     ObsStreamKind() => 'Go live',
@@ -265,6 +273,12 @@ class CoreController extends ChangeNotifier {
   }
 
   Future<void> test(ButtonAction action) => _call(IpcMethods.testButton, {'action': action.toJson()});
+
+  /// The windows open on this PC, front first, for a focus button to pick.
+  Future<List<WindowInfo>> listWindows() async {
+    final windows = (await _call(IpcMethods.listWindows) as Map<String, dynamic>)['windows'] as List;
+    return [for (final w in windows) WindowInfo.fromJson(w as Map<String, dynamic>)];
+  }
 
   // ------------------------------------------------------------ devices
 

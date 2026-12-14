@@ -7,6 +7,7 @@ A Stream Deck–style controller for Windows. Create controls on your PC, then p
 **Controls** are made in the desktop app:
 - **Button:** presses a hotkey, meaning modifiers (Ctrl, Alt, Shift, Win) plus one key. Media and volume keys are included.
 - **Program launcher:** runs a program on the PC with the arguments you give it, optionally in a chosen folder. It also opens documents, shortcuts and URLs.
+- **Window switcher:** brings a window to the front, restoring it if minimized. Pick an open window, or match one by its program and part of its title. Tapping again while it is in front moves on to the next matching window.
 - **Voicemeeter channel strip:** a gain fader for an input strip or output bus, with mute, solo, mono and routing buttons (A1–A5, B1–B3 as your edition has them) and an optional level meter.
 - **Voicemeeter mute:** toggles a strip's or bus's mute.
 - **Voicemeeter level meter:** shows a strip's or bus's level.

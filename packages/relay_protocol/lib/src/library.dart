@@ -17,6 +17,9 @@ const int maxPathChars = 1024;
 /// Longest argument string a launch button may pass.
 const int maxArgumentsChars = 8192;
 
+/// Longest window title text a focus button may look for.
+const int maxTitleChars = 256;
+
 /// Longest OBS scene or source name a control may name.
 const int maxObsNameChars = 256;
 
@@ -35,7 +38,8 @@ enum Modifier {
       Modifier.values.firstWhere((m) => m.name == s, orElse: () => throw FormatException('unknown modifier $s'));
 }
 
-/// What a button does: press a hotkey or start a program.
+/// What a button does: press a hotkey, start a program or bring a window to
+/// the front.
 sealed class ButtonAction {
   const ButtonAction();
 
@@ -53,6 +57,7 @@ sealed class ButtonAction {
       arguments: json['arguments'] as String? ?? '',
       workingDir: json['workingDir'] as String? ?? '',
     ),
+    'focus' => FocusAction(program: json['program'] as String? ?? '', title: json['title'] as String? ?? ''),
     final t => throw FormatException('unknown action type $t'),
   };
 }
@@ -127,6 +132,49 @@ class LaunchAction extends ButtonAction {
 
   @override
   int get hashCode => Object.hash(program, arguments, workingDir);
+}
+
+/// Brings a window on the PC to the front, restoring it if minimized. A
+/// window matches when its process is [program] and its title contains
+/// [title], both ignoring case; an empty one matches any. Pressing it while a
+/// match is already in front brings the next match forward.
+class FocusAction extends ButtonAction {
+  const FocusAction({this.program = '', this.title = ''});
+
+  /// An executable name like `chrome.exe` (`.exe` optional) or a full path.
+  final String program;
+
+  /// Text the window's title contains.
+  final String title;
+
+  /// Whether it names something to look for.
+  bool get isComplete => program.trim().isNotEmpty || title.trim().isNotEmpty;
+
+  /// The file name without its folder, e.g. `chrome.exe`.
+  String get programName {
+    final p = program.trim().replaceAll('"', '');
+    return p.substring(p.lastIndexOf(RegExp(r'[\\/]')) + 1);
+  }
+
+  @override
+  String describe() => switch ((programName, title.trim())) {
+    ('', '') => 'Bring a window to the front',
+    (final p, '') => 'Bring $p to the front',
+    ('', final t) => 'Bring "$t" to the front',
+    (final p, final t) => 'Bring "$t" ($p) to the front',
+  };
+
+  @override
+  Map<String, dynamic> toJson() => {'type': 'focus', 'program': program, 'title': title};
+
+  FocusAction copyWith({String? program, String? title}) =>
+      FocusAction(program: program ?? this.program, title: title ?? this.title);
+
+  @override
+  bool operator ==(Object other) => other is FocusAction && other.program == program && other.title == title;
+
+  @override
+  int get hashCode => Object.hash(program, title);
 }
 
 enum VmChannelKind {
