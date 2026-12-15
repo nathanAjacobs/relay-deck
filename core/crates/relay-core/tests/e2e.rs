@@ -5,7 +5,9 @@ use relay_core::{store, App};
 use relay_input::{ActionExecutor, InputError};
 use relay_model::ipc::VmEdition;
 use relay_model::wire::{ControlValues, NetMessage};
-use relay_model::{Action, Arrangement, Control, ControlKind, Library, Modifier, Page, VmTarget, Widget};
+use relay_model::{
+    Action, Arrangement, Control, ControlKind, Folder, Library, MacroStep, Modifier, Page, SwitchMode, VmTarget, Widget,
+};
 use relay_net::crypto::{self, Role};
 use relay_net::framing::{read_message, write_message};
 use relay_net::tls;
@@ -240,8 +242,23 @@ async fn pair_sync_and_control() {
     let gain = control("Mic", ControlKind::VmGain { target: VmTarget::strip(0), meter: true });
     let mute = control("Mic mute", ControlKind::VmMute { target: VmTarget::strip(0) });
     let record = control("Record", ControlKind::ObsRecord);
+    let hotkey = |key: &str| Action::Hotkey { modifiers: vec![], key: key.into() };
+    let mac = control("Macro", ControlKind::Macro {
+        steps: vec![
+            MacroStep::Action { action: hotkey("A") },
+            MacroStep::Delay { ms: 1000 },
+            MacroStep::VmMute { target: VmTarget::strip(0), mode: SwitchMode::Off },
+            MacroStep::Action { action: hotkey("B") },
+        ],
+    });
+    let obs_macro = control("OBS macro", ControlKind::Macro {
+        steps: vec![MacroStep::ObsScene { scene: "BRB".into() }, MacroStep::Action { action: hotkey("C") }],
+    });
     let saved = app
-        .save_library(Library { version: 0, controls: vec![button.clone(), gain.clone(), mute.clone(), record.clone()] })
+        .save_library(Library {
+            version: 0,
+            controls: vec![button.clone(), gain.clone(), mute.clone(), record.clone(), mac.clone(), obs_macro.clone()],
+        })
         .unwrap();
     assert_eq!(saved.version, library.version + 1);
     assert_eq!(phone.recv_where(|m| match m { NetMessage::Library { library } => Some(library.clone()), _ => None }).await, saved);
@@ -305,6 +322,27 @@ async fn pair_sync_and_control() {
     phone.recv_where(|m| matches!(m, NetMessage::Library { .. }).then_some(())).await;
     assert_eq!(recorder.0.lock().unwrap().len(), 1);
 
+    // A macro runs the steps before its first wait during the press, and the
+    // rest in the background while it shows as running.
+    // It lights up before the press is answered.
+    phone.send(NetMessage::Press { control_id: mac.id, library_version: saved.version, param: None }).await;
+    assert_eq!(phone.values().await, (true, values(&[(mac.id, "running", 1.0)])));
+    assert!(matches!(phone.recv().await, NetMessage::PressResult { ok: true, .. }));
+    assert_eq!(recorder.0.lock().unwrap()[1..], [hotkey("A")]);
+    assert!(!phone.press(mac.id, saved.version, None).await, "it cannot start again while it runs");
+    let mut seen = ControlValues::new();
+    while seen.get(&mac.id).is_none_or(|v| v["running"] != 0.0) || !seen.contains_key(&mute.id) {
+        for (id, v) in phone.values().await.1 {
+            seen.entry(id).or_default().extend(v);
+        }
+    }
+    assert_eq!(seen[&mute.id]["mute"], 0.0, "the macro unmuted the strip");
+    assert_eq!(recorder.0.lock().unwrap()[1..], [hotkey("A"), hotkey("B")]);
+
+    // A step that fails stops the macro, and the press reports it.
+    assert!(!phone.press(obs_macro.id, saved.version, None).await, "OBS control is off");
+    assert_eq!(recorder.0.lock().unwrap().len(), 3, "the steps after it did not run");
+
     // Meters stream only once the phone watches them.
     vm.with(|s| s.levels.extend([(0, 1.0), (1, 0.1)]));
     phone.send(NetMessage::WatchMeters { control_ids: vec![gain.id] }).await;
@@ -312,16 +350,24 @@ async fn pair_sync_and_control() {
     assert_eq!(levels, BTreeMap::from([(gain.id, vec![0.0, -20.0])]));
     phone.send(NetMessage::WatchMeters { control_ids: vec![] }).await;
 
-    // The phone arranges its widgets; the PC stores them and echoes the new version.
-    let widget = |control_id, col, row, width, height| Widget { id: Uuid::new_v4(), control_id, col, row, width, height };
+    // The phone arranges its widgets, one in a folder; the PC stores them
+    // and echoes the new version.
+    let widget = Widget::control;
+    let folder = Folder {
+        id: Uuid::new_v4(),
+        name: "Tools".into(),
+        color: "#F59E0B".into(),
+        pages: vec![Page { widgets: vec![widget(button.id, 0, 0, 3, 1)] }],
+    };
     let mine = Arrangement {
         version: 0,
         cols: 3,
         rows: 4,
         pages: vec![
             Page { widgets: vec![widget(gain.id, 0, 0, 1, 3), widget(mute.id, 1, 0, 1, 1)] },
-            Page { widgets: vec![widget(button.id, 0, 0, 3, 1)] },
+            Page { widgets: vec![Widget::folder(folder.id, 0, 0, 1, 1)] },
         ],
+        folders: vec![folder],
     };
     phone.send(NetMessage::SaveArrangement { arrangement: mine.clone() }).await;
     let result = phone.recv_where(|m| match m { NetMessage::SaveArrangementResult { ok, .. } => Some(*ok), _ => None }).await;
@@ -339,6 +385,15 @@ async fn pair_sync_and_control() {
         .recv_where(|m| match m { NetMessage::SaveArrangementResult { ok: false, error } => Some(error.clone()), _ => None })
         .await;
     assert!(error.unwrap().contains("overlap"));
+
+    // So is a folder no widget opens.
+    let mut bad = mine.clone();
+    bad.pages[1].widgets.clear();
+    phone.send(NetMessage::SaveArrangement { arrangement: bad }).await;
+    let error = phone
+        .recv_where(|m| match m { NetMessage::SaveArrangementResult { ok: false, error } => Some(error.clone()), _ => None })
+        .await;
+    assert!(error.unwrap().contains("placed exactly once"));
 
     // Voicemeeter closes.
     vm.with(|s| s.running = false);

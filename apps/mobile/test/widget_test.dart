@@ -11,6 +11,7 @@ import 'package:relay_deck_mobile/services/discovery.dart';
 import 'package:relay_deck_mobile/services/settings.dart';
 import 'package:relay_deck_mobile/services/store.dart';
 import 'package:relay_deck_mobile/ui/control_tiles.dart';
+import 'package:relay_deck_mobile/ui/deck_grid.dart';
 import 'package:relay_deck_mobile/ui/deck_screen.dart';
 import 'package:relay_protocol/client.dart';
 import 'package:relay_protocol/relay_protocol.dart';
@@ -308,6 +309,43 @@ void main() {
     await closeDeck(tester, client);
   });
 
+  testWidgets('a macro runs on tap and shows while it runs', (tester) async {
+    const macro = '8293a4b5-c6d7-4e85-b9a0-b1c2d3e4f5a7';
+    final conn = FakeConnection();
+    final client = await pumpDeck(tester, conn);
+    conn.push(
+      ArrangementMessage(
+        arrangement: Arrangement(
+          version: 9,
+          cols: 4,
+          rows: 6,
+          pages: [
+            ArrangementPage(widgets: [PlacedWidget(id: newUuid(), controlId: macro, col: 0, row: 0, width: 1, height: 1)]),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final spinner = find.byType(CircularProgressIndicator);
+    expect(find.text('Be right back'), findsOneWidget);
+    expect(spinner, findsNothing);
+
+    // OBS being off does not disable it: its steps may not need OBS.
+    await tester.tap(find.text('Be right back'));
+    await tester.pump();
+    expect(conn.sentOf<Press>().single.controlId, macro);
+
+    conn.push(const ControlState(available: true, values: {macro: {'running': 1.0}}));
+    await tester.pump();
+    await tester.pump();
+    expect(spinner, findsOneWidget);
+    conn.push(const ControlState(available: true, values: {macro: {'running': 0.0}}));
+    await tester.pump();
+    await tester.pump();
+    expect(spinner, findsNothing);
+    await closeDeck(tester, client);
+  });
+
   testWidgets('a channel strip shows the buttons its edition has, and taps send their key', (tester) async {
     final values = ValueNotifier<Map<String, double>>(bananaStrip);
     final available = ValueNotifier(true);
@@ -425,6 +463,101 @@ void main() {
     expect(page.where((w) => w.controlId == '2c3d4e5f-6071-4829-93a4-b5c6d7e8f9a0'), hasLength(1));
     expect(find.text('Edit widgets'), findsNothing);
     expect(client.arrangement!.version, 4, reason: 'the PC echoed the stored copy');
+    await closeDeck(tester, client);
+  });
+
+  testWidgets('a folder opens its pages, and back returns to where it was', (tester) async {
+    final settings = DisplaySettings();
+    final conn = FakeConnection();
+    final client = await pumpDeck(tester, conn, settings: settings);
+
+    await tester.fling(find.byType(PageView), const Offset(-400, 0), 1000);
+    await tester.pumpAndSettle();
+    expect(find.text('Speakers'), findsOneWidget);
+    await tester.tap(find.text('Stream'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, 'Stream'), findsOneWidget);
+    expect(find.text('Gameplay'), findsOneWidget);
+    expect(find.text('Record'), findsOneWidget);
+    expect(find.text('Speakers'), findsNothing);
+    expect(find.byType(PageDots), findsNothing, reason: 'the folder has one page');
+
+    // Its controls work as on the deck.
+    const record = '4e5f6071-8293-4a41-b5c6-d7e8f9a0b1c2';
+    conn.push(const ControlState(available: true, obsAvailable: true, values: {record: {'active': 0.0}}));
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('Record'));
+    await tester.pump();
+    expect(conn.sentOf<Press>().single.controlId, record);
+
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('Speakers'), findsOneWidget, reason: 'back on page 2');
+    expect(find.text('Desk PC'), findsOneWidget);
+
+    // The system back gesture leaves the folder too.
+    await tester.tap(find.text('Stream'));
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Speakers'), findsOneWidget);
+
+    // Without the top bar, a corner button goes back.
+    await tester.runAsync(() => settings.setHideTopBar(true));
+    await tester.tap(find.text('Stream'));
+    await tester.pumpAndSettle();
+    expect(find.text('Record'), findsOneWidget);
+    await tester.tap(find.text('Stream'));
+    await tester.pumpAndSettle();
+    expect(find.text('Speakers'), findsOneWidget);
+    await closeDeck(tester, client);
+  });
+
+  testWidgets('edit mode makes a folder, moves a widget into it, and saves', (tester) async {
+    final conn = FakeConnection();
+    final client = await pumpDeck(tester, conn);
+    await tester.tap(find.byTooltip('Edit widgets'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('New folder'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'Audio');
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('Audio'), findsOneWidget);
+
+    // Move the mute toggle into it.
+    await tester.tap(find.byKey(const ValueKey(muteWidget)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Move into Audio'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mic mute'), findsNothing);
+
+    // Open it: the toggle is there, and Back returns to the deck.
+    await tester.tap(find.text('Audio'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open folder'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mic mute'), findsOneWidget);
+    expect(find.text('Task Manager'), findsNothing);
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('Task Manager'), findsOneWidget);
+
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    final saved = conn.sentOf<SaveArrangement>().single.arrangement;
+    final audio = saved.folders.singleWhere((f) => f.name == 'Audio');
+    expect(saved.pages[0].widgets.where((w) => w.folderId == audio.id), hasLength(1));
+    expect(saved.pages[0].widgets.where((w) => w.controlId == micMute), isEmpty);
+    expect(audio.pages.single.widgets.single.controlId, micMute);
+    expect(saved.folders.map((f) => f.name), contains('Stream'), reason: 'the other folder is kept');
+
+    // Live, the folder opens to the toggle.
+    await tester.tap(find.text('Audio'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mic mute'), findsOneWidget);
     await closeDeck(tester, client);
   });
 

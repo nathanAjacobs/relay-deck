@@ -11,6 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use relay_model::ipc::{ObsSource, ObsState, ObsStatus};
 use relay_model::library::{OBS_ACTIVE, OBS_MUTE, OBS_VISIBLE};
 use relay_model::wire::ControlValues;
+pub use relay_model::SwitchMode;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{mpsc as std_mpsc, Arc, Mutex};
@@ -60,29 +61,42 @@ pub struct ObsWatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ObsAction {
     SetScene(String),
-    ToggleRecord,
-    ToggleStream,
-    ToggleMute(String),
-    /// Shows or hides a top-level source or group of a scene.
-    ToggleVisibility { scene: String, source: String },
+    /// Starts, stops or toggles recording.
+    Record(SwitchMode),
+    /// Starts, stops or toggles streaming.
+    Stream(SwitchMode),
+    /// Mutes (`On`), unmutes or toggles an audio source.
+    Mute(String, SwitchMode),
+    /// Shows (`On`), hides or toggles a top-level source or group of a scene.
+    Visibility { scene: String, source: String, mode: SwitchMode },
 }
 
 impl ObsAction {
-    /// The request that does it, given what is known of OBS.
-    fn request(&self, s: &ObsData) -> Result<(&'static str, Value), String> {
+    /// The request that does it, given what is known of OBS; `None` when
+    /// there is nothing to do (starting what already runs, or stopping what
+    /// does not).
+    fn request(&self, s: &ObsData) -> Result<Option<(&'static str, Value)>, String> {
+        let output = |active: bool, mode: SwitchMode, [toggle, start, stop]: [&'static str; 3]| match mode {
+            SwitchMode::Toggle => Some((toggle, Value::Null)),
+            SwitchMode::On => (!active).then_some((start, Value::Null)),
+            SwitchMode::Off => active.then_some((stop, Value::Null)),
+        };
         Ok(match self {
-            ObsAction::SetScene(scene) => ("SetCurrentProgramScene", json!({ "sceneName": scene })),
-            ObsAction::ToggleRecord => ("ToggleRecord", Value::Null),
-            ObsAction::ToggleStream => ("ToggleStream", Value::Null),
-            ObsAction::ToggleMute(input) => ("ToggleInputMute", json!({ "inputName": input })),
-            ObsAction::ToggleVisibility { scene, source } => {
+            ObsAction::SetScene(scene) => Some(("SetCurrentProgramScene", json!({ "sceneName": scene }))),
+            ObsAction::Record(mode) => output(s.recording, *mode, ["ToggleRecord", "StartRecord", "StopRecord"]),
+            ObsAction::Stream(mode) => output(s.streaming, *mode, ["ToggleStream", "StartStream", "StopStream"]),
+            ObsAction::Mute(input, SwitchMode::Toggle) => Some(("ToggleInputMute", json!({ "inputName": input }))),
+            ObsAction::Mute(input, mode) => {
+                Some(("SetInputMute", json!({ "inputName": input, "inputMuted": *mode == SwitchMode::On })))
+            }
+            ObsAction::Visibility { scene, source, mode } => {
                 let item = s
                     .item(scene, source)
                     .ok_or_else(|| format!("OBS has no source \"{source}\" in the scene \"{scene}\""))?;
-                (
+                Some((
                     "SetSceneItemEnabled",
-                    json!({ "sceneName": scene, "sceneItemId": item.id, "sceneItemEnabled": !item.enabled }),
-                )
+                    json!({ "sceneName": scene, "sceneItemId": item.id, "sceneItemEnabled": mode.apply(item.enabled) }),
+                ))
             }
         })
     }
@@ -391,7 +405,10 @@ impl Worker {
                     }
                     Some(Command::Action(action, reply)) => {
                         match action.request(&self.state) {
-                            Ok((kind, data)) => queue(&mut out, kind, data, Pending::Action(reply)),
+                            Ok(Some((kind, data))) => queue(&mut out, kind, data, Pending::Action(reply)),
+                            Ok(None) => {
+                                let _ = reply.send(Ok(()));
+                            }
                             Err(e) => {
                                 let _ = reply.send(Err(e));
                             }

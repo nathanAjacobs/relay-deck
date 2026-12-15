@@ -49,6 +49,7 @@ pub mod methods {
     pub const GET_SUPPORTED_KEYS: &str = "getSupportedKeys";
     pub const SAVE_LIBRARY: &str = "saveLibrary";
     pub const TEST_BUTTON: &str = "testButton";
+    pub const TEST_MACRO: &str = "testMacro";
     pub const START_PAIRING: &str = "startPairing";
     pub const CANCEL_PAIRING: &str = "cancelPairing";
     pub const REMOVE_DEVICE: &str = "removeDevice";
@@ -130,6 +131,13 @@ pub struct SaveLibraryParams {
 #[serde(rename_all = "camelCase")]
 pub struct TestButtonParams {
     pub action: crate::Action,
+}
+
+/// Params of `testMacro`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestMacroParams {
+    pub steps: Vec<crate::MacroStep>,
 }
 
 /// One open window, as `listWindows` lists it for a focus button to pick.

@@ -91,7 +91,7 @@ class FakeFileSelector extends FileSelectorPlatform with MockPlatformInterfaceMi
 
 void main() {
   Future<CoreController> startApp(WidgetTester tester, FakeCore core) async {
-    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.physicalSize = const Size(1400, 1400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final controller = CoreController(connect: () async => core);
@@ -227,6 +227,73 @@ void main() {
     await tester.tap(find.text('Test'));
     await tester.pumpAndSettle();
     expect(core.calls, contains(IpcMethods.testButton));
+    controller.dispose();
+  });
+
+  testWidgets('a macro adds, edits, reorders and removes steps, then tests them', (tester) async {
+    final core = FakeCore();
+    final controller = await startApp(tester, core);
+    List<MacroStep> steps() => (controller.selected!.kind as MacroKind).steps;
+    Finder test() => find.widgetWithText(OutlinedButton, 'Test');
+    Future<void> addStep(String label) async {
+      await tester.tap(find.text('Add step'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.text('Switch OBS to "BRB", then 7 more'), findsOneWidget);
+
+    await tester.tap(find.text('Add control'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Macro'));
+    await tester.pumpAndSettle();
+    expect(controller.selected!.label, 'New macro');
+    expect(find.text('No steps yet. Add the first one below.'), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(test()).onPressed, isNull);
+
+    // A new step opens for editing.
+    await addStep('Wait');
+    expect(steps(), [const DelayStep(500)]);
+    await tester.enterText(find.widgetWithText(TextField, 'Wait'), '1.5');
+    await tester.pumpAndSettle();
+    expect(steps(), [const DelayStep(1500)]);
+    expect(find.text('Wait 1.5 s'), findsNWidgets(2), reason: 'on the step and as the control\'s description');
+    await tester.enterText(find.widgetWithText(TextField, 'Wait'), '61');
+    await tester.pumpAndSettle();
+    expect(find.text('Enter 0 to 60 seconds.'), findsOneWidget);
+    expect(steps(), [const DelayStep(1500)]);
+
+    await addStep('OBS: record');
+    expect(find.text('Start recording'), findsOneWidget);
+    await tester.tap(find.text('Stop'));
+    await tester.pumpAndSettle();
+    expect(steps(), [const DelayStep(1500), const ObsRecordStep(SwitchMode.off)]);
+
+    // Moving a step up swaps it with the one before.
+    await tester.tap(find.byTooltip('Move up').at(1));
+    await tester.pumpAndSettle();
+    expect(steps(), [const ObsRecordStep(SwitchMode.off), const DelayStep(1500)]);
+
+    await addStep('Run a program');
+    expect(tester.widget<OutlinedButton>(test()).onPressed, isNull, reason: 'the program is still empty');
+    await tester.tap(find.byTooltip('Remove step').last);
+    await tester.pumpAndSettle();
+    expect(steps(), hasLength(2));
+
+    await tester.tap(test());
+    await tester.pumpAndSettle();
+    expect(core.calls, contains(IpcMethods.testMacro));
+    expect(core.params[IpcMethods.testMacro], {
+      'steps': [
+        {'type': 'obsRecord', 'mode': 'off'},
+        {'type': 'delay', 'ms': 1500},
+      ],
+    });
+
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(controller.saved.controls.last.kind, isA<MacroKind>());
     controller.dispose();
   });
 

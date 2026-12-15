@@ -10,7 +10,8 @@ import 'deck_editor.dart';
 import 'deck_grid.dart';
 import 'settings_screen.dart';
 
-/// The live deck: pages of widgets to swipe between, and edit mode.
+/// The live deck: pages of widgets to swipe between, folders to open, and
+/// edit mode.
 class DeckScreen extends StatefulWidget {
   const DeckScreen({super.key});
 
@@ -22,6 +23,12 @@ class _DeckScreenState extends State<DeckScreen> {
   var _editing = false;
   var _page = 0;
   var _pages = PageController();
+
+  /// The open folders, outermost first, each with the page it was opened
+  /// from. Empty on the deck itself.
+  var _path = <({String folder, int page})>[];
+
+  String? get _folder => _path.lastOrNull?.folder;
 
   @override
   void initState() {
@@ -41,21 +48,61 @@ class _DeckScreenState extends State<DeckScreen> {
     setState(() => _editing = true);
   }
 
-  void _closeEditor(int page) {
-    _pages.dispose();
+  /// Shows [page] of the pages in view, without animating.
+  void _jumpTo(int page) {
+    // The page view keeps the old controller until it rebuilds.
+    final old = _pages;
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+    _page = page;
+    _pages = PageController(initialPage: page);
+  }
+
+  void _closeEditor(List<({String folder, int page})> path, int page) {
     setState(() {
       _editing = false;
-      _page = page;
-      _pages = PageController(initialPage: page);
+      _path = path;
+      _jumpTo(page);
+    });
+  }
+
+  void _openFolder(DeckFolder folder) {
+    setState(() {
+      _path = [..._path, (folder: folder.id, page: _page)];
+      _jumpTo(0);
+    });
+  }
+
+  /// Back to the page the open folder was opened from.
+  void _closeFolder() {
+    if (_path.isEmpty) return;
+    setState(() {
+      final page = _path.last.page;
+      _path = _path.sublist(0, _path.length - 1);
+      _jumpTo(page);
+    });
+  }
+
+  /// Drops open folders that the arrangement no longer has, as after an
+  /// edit on the PC or another device removed one.
+  void _checkPath(Arrangement arrangement) {
+    final keep = _path.indexWhere((p) => arrangement.folder(p.folder) == null);
+    if (keep < 0) return;
+    final page = _path[keep].page;
+    _path = _path.sublist(0, keep);
+    _page = page;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _pages.hasClients) _pages.jumpToPage(page);
     });
   }
 
   /// Streams levels only for meters on the page in view.
   void _watchMeters(DeckClient client, ControlLibrary? library, Arrangement? arrangement) {
     final ids = <String>{};
-    if (!_editing && library != null && arrangement != null && _page < arrangement.pages.length) {
-      for (final w in arrangement.pages[_page].widgets) {
-        if (library.control(w.controlId)?.hasMeter ?? false) ids.add(w.controlId);
+    final pages = arrangement?.pagesOf(_folder) ?? const [];
+    if (!_editing && library != null && _page < pages.length) {
+      for (final w in pages[_page].widgets) {
+        final id = w.controlId;
+        if (id != null && (library.control(id)?.hasMeter ?? false)) ids.add(id);
       }
     }
     client.watchMeters(ids);
@@ -68,13 +115,17 @@ class _DeckScreenState extends State<DeckScreen> {
     final library = client.library;
     final arrangement = client.arrangement;
     final online = client.status == DeckStatus.online;
-    if (arrangement != null && _page >= arrangement.pages.length) _page = arrangement.pages.length - 1;
+    if (arrangement != null) _checkPath(arrangement);
+    final folder = arrangement == null || _folder == null ? null : arrangement.folder(_folder!);
+    final pages = arrangement?.pagesOf(_folder) ?? const <ArrangementPage>[];
+    if (pages.isNotEmpty && _page >= pages.length) _page = pages.length - 1;
     _watchMeters(client, library, arrangement);
 
     if (_editing && library != null && arrangement != null) {
       return DeckEditor(
         initial: arrangement,
         library: library,
+        initialPath: _path,
         initialPage: _page,
         onSave: client.saveArrangement,
         onClose: _closeEditor,
@@ -105,8 +156,9 @@ class _DeckScreenState extends State<DeckScreen> {
         children: [
           Expanded(
             child: PageView.builder(
+              key: ValueKey(_folder),
               controller: _pages,
-              itemCount: arrangement.pages.length,
+              itemCount: pages.length,
               onPageChanged: (i) => setState(() => _page = i),
               itemBuilder: (context, i) => Padding(
                 padding: const EdgeInsets.all(8),
@@ -117,13 +169,15 @@ class _DeckScreenState extends State<DeckScreen> {
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onLongPress: online ? _edit : null,
-                        child: arrangement.pages[i].widgets.isEmpty
+                        child: pages[i].widgets.isEmpty
                             ? Center(
                                 child: Padding(
                                   padding: const EdgeInsets.all(32),
                                   child: Text(
                                     library.controls.isEmpty
                                         ? 'No controls yet. Add some in Relay Deck on your PC.'
+                                        : folder != null
+                                        ? 'This folder is empty. Long-press here to add widgets.'
                                         : 'Long-press here to add widgets.',
                                     textAlign: TextAlign.center,
                                     style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
@@ -135,10 +189,10 @@ class _DeckScreenState extends State<DeckScreen> {
                     ),
                     Positioned.fill(
                       child: LivePage(
-                        page: arrangement.pages[i],
+                        page: pages[i],
+                        arrangement: arrangement,
                         library: library,
-                        cols: arrangement.cols,
-                        rows: arrangement.rows,
+                        onOpenFolder: _openFolder,
                       ),
                     ),
                   ],
@@ -146,9 +200,9 @@ class _DeckScreenState extends State<DeckScreen> {
               ),
             ),
           ),
-          if (arrangement.pages.length > 1)
+          if (pages.length > 1)
             PageDots(
-              count: arrangement.pages.length,
+              count: pages.length,
               current: _page,
               onTap: (i) => _pages.animateToPage(i, duration: const Duration(milliseconds: 250), curve: Curves.easeOut),
             ),
@@ -156,12 +210,17 @@ class _DeckScreenState extends State<DeckScreen> {
       );
     }
     final canEdit = online && library != null && arrangement != null;
-    return Scaffold(
+    final back = folder == null
+        ? null
+        : IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back), onPressed: _closeFolder);
+    final scaffold = Scaffold(
       appBar: hideTopBar
           ? null
           : AppBar(
               toolbarHeight: 48,
-              title: Text(client.server?.serverName ?? 'Relay Deck', style: const TextStyle(fontSize: 18)),
+              leading: back,
+              automaticallyImplyLeading: false,
+              title: Text(folder?.name ?? client.server?.serverName ?? 'Relay Deck', style: const TextStyle(fontSize: 18)),
               actions: [
                 _StatusChip(status: client.status),
                 IconButton(tooltip: 'Edit widgets', icon: const Icon(Icons.edit), onPressed: canEdit ? _edit : null),
@@ -182,10 +241,42 @@ class _DeckScreenState extends State<DeckScreen> {
                       onSettings: () => _openSettings(context),
                     ),
                   ),
+                  if (folder != null)
+                    Positioned(
+                      top: 4,
+                      left: 4,
+                      child: Material(
+                        color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
+                        shape: const StadiumBorder(),
+                        child: InkWell(
+                          customBorder: const StadiumBorder(),
+                          onTap: _closeFolder,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.arrow_back, size: 18),
+                                const SizedBox(width: 6),
+                                Text(folder.name, style: Theme.of(context).textTheme.labelLarge),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               )
             : body,
       ),
+    );
+    // The system back gesture leaves a folder before it leaves the app.
+    return PopScope(
+      canPop: folder == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _closeFolder();
+      },
+      child: scaffold,
     );
   }
 

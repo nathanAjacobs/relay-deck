@@ -19,27 +19,37 @@ IconData controlIcon(ControlKind kind) => switch (kind) {
   ObsStreamKind() => Icons.sensors,
   ObsMuteKind() => Icons.mic_off,
   ObsVisibilityKind() => Icons.visibility_outlined,
+  MacroKind() => Icons.playlist_play,
 };
 
+/// Colors offered for folders.
+const folderColors = ['#F59E0B', '#3B82F6', '#22C55E', '#EF4444', '#8B5CF6', '#EC4899', '#14B8A6', '#6B7280'];
+
+typedef FolderPath = List<({String folder, int page})>;
+
 /// Edit mode, like rearranging an Android home screen: drag a widget to move
-/// it, drag its corner handle to resize it, tap it for more, and add widgets
-/// from the drawer. Nothing reaches the PC until Done.
+/// it, drag its corner handle to resize it, tap it for more, add widgets
+/// from the drawer, and make folders. Nothing reaches the PC until Done.
 class DeckEditor extends StatefulWidget {
   const DeckEditor({
     super.key,
     required this.initial,
     required this.library,
+    this.initialPath = const [],
     required this.initialPage,
     required this.onSave,
     required this.onClose,
   });
   final Arrangement initial;
   final ControlLibrary library;
+
+  /// The folders open when edit mode starts, outermost first.
+  final FolderPath initialPath;
   final int initialPage;
   final Future<void> Function(Arrangement) onSave;
 
-  /// Leaves edit mode, on [page].
-  final void Function(int page) onClose;
+  /// Leaves edit mode, in the folders of [path], on [page].
+  final void Function(FolderPath path, int page) onClose;
 
   @override
   State<DeckEditor> createState() => _DeckEditorState();
@@ -47,9 +57,19 @@ class DeckEditor extends StatefulWidget {
 
 class _DeckEditorState extends State<DeckEditor> {
   late Arrangement _draft = widget.initial.retainControls({for (final c in widget.library.controls) c.id});
-  late int _page = widget.initialPage.clamp(0, _draft.pages.length - 1);
-  late final _pages = PageController(initialPage: _page);
+  late FolderPath _path = [
+    for (final p in widget.initialPath)
+      if (_draft.folder(p.folder) != null) p,
+  ];
+  late int _page = widget.initialPage.clamp(0, _view.pages.length - 1);
+  late var _pages = PageController(initialPage: _page);
   var _saving = false;
+
+  /// The folder being edited; null for the deck.
+  String? get _folder => _path.lastOrNull?.folder;
+
+  /// The pages being edited, as an arrangement of their own.
+  Arrangement get _view => _draft.view(_folder);
 
   bool get _changed => jsonEncode(_draft.toJson()) != jsonEncode(widget.initial.toJson());
 
@@ -59,17 +79,37 @@ class _DeckEditorState extends State<DeckEditor> {
     super.dispose();
   }
 
-  void _set(Arrangement a, {int? page}) {
+  /// Replaces the whole arrangement.
+  void _setAll(Arrangement a, {int? page}) {
     setState(() {
       _draft = a;
-      _page = (page ?? _page).clamp(0, a.pages.length - 1);
+      _page = (page ?? _page).clamp(0, _view.pages.length - 1);
     });
     if (_pages.hasClients && _pages.page?.round() != _page) {
       _pages.animateToPage(_page, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
     }
   }
 
-  void _goTo(int page) => _set(_draft, page: page);
+  /// Replaces the pages being edited with those of [view].
+  void _set(Arrangement view, {int? page}) => _setAll(_draft.withPages(_folder, view.pages), page: page);
+
+  void _goTo(int page) => _setAll(_draft, page: page);
+
+  /// Shows other pages: those of a folder, or of the folder or deck around it.
+  void _navigate(FolderPath path, int page) {
+    // The page view keeps the old controller until it rebuilds.
+    final old = _pages;
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+    setState(() {
+      _path = path;
+      _page = page;
+      _pages = PageController(initialPage: page);
+    });
+  }
+
+  void _openFolder(String id) => _navigate([..._path, (folder: id, page: _page)], 0);
+
+  void _up() => _navigate(_path.sublist(0, _path.length - 1), _path.last.page);
 
   void _toast(String text) {
     ScaffoldMessenger.of(context)
@@ -78,11 +118,11 @@ class _DeckEditorState extends State<DeckEditor> {
   }
 
   Future<void> _done() async {
-    if (!_changed) return widget.onClose(_page);
+    if (!_changed) return widget.onClose(_path, _page);
     setState(() => _saving = true);
     try {
       await widget.onSave(_draft);
-      if (mounted) widget.onClose(_page);
+      if (mounted) widget.onClose(_path, _page);
     } catch (e) {
       if (mounted) _toast('Could not save: $e');
     } finally {
@@ -104,16 +144,16 @@ class _DeckEditorState extends State<DeckEditor> {
       );
       if (discard != true) return;
     }
-    widget.onClose(widget.initialPage);
+    widget.onClose(widget.initialPath, widget.initialPage);
   }
 
   Future<void> _deletePage() async {
-    if (_draft.pages[_page].widgets.isNotEmpty) {
+    if (_view.pages[_page].widgets.isNotEmpty) {
       final ok = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           title: Text('Delete page ${_page + 1}?'),
-          content: const Text('Its widgets are removed from this phone. The controls stay on the PC.'),
+          content: const Text('Its widgets, and the folders on it, are removed from this phone. The controls stay on the PC.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
             FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
@@ -122,12 +162,12 @@ class _DeckEditorState extends State<DeckEditor> {
       );
       if (ok != true) return;
     }
-    final next = _draft.removePage(_page);
+    final next = _view.removePage(_page);
     if (next != null) _set(next, page: _page > 0 ? _page - 1 : 0);
   }
 
   void _addPage() {
-    final next = _draft.addPage();
+    final next = _view.addPage();
     if (next == null) return _toast('There can be at most $maxPages pages');
     _set(next, page: next.pages.length - 1);
   }
@@ -140,11 +180,37 @@ class _DeckEditorState extends State<DeckEditor> {
       builder: (context) => WidgetDrawer(library: widget.library, arrangement: _draft),
     );
     if (control == null || !mounted) return;
-    final placed = _draft.place(control, startPage: _page);
+    final placed = _view.place(control, startPage: _page);
     if (placed == null) return _toast('No room left: every page is full');
     HapticFeedback.lightImpact();
     _set(placed.$1, page: placed.$2);
     if (placed.$2 != _page) _toast('Added on page ${placed.$2 + 1}');
+  }
+
+  Future<void> _newFolder() async {
+    final picked = await showDialog<(String, String)>(
+      context: context,
+      builder: (context) => FolderDialog(
+        title: 'New folder',
+        name: 'Folder',
+        color: folderColors[_draft.folders.length % folderColors.length],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    if (_draft.folders.length >= maxFolders) return _toast('There can be at most $maxFolders folders');
+    final added = _draft.addFolder(name: picked.$1, color: picked.$2, inFolder: _folder, startPage: _page);
+    if (added == null) return _toast('No room left: every page is full');
+    HapticFeedback.lightImpact();
+    _setAll(added.$1, page: added.$2);
+  }
+
+  Future<void> _editFolder(DeckFolder folder) async {
+    final picked = await showDialog<(String, String)>(
+      context: context,
+      builder: (context) => FolderDialog(title: 'Edit folder', name: folder.name, color: folder.color),
+    );
+    if (picked == null || !mounted) return;
+    _setAll(_draft.updateFolder(folder.id, name: picked.$1, color: picked.$2));
   }
 
   Future<void> _gridSize() async {
@@ -155,49 +221,117 @@ class _DeckEditorState extends State<DeckEditor> {
       builder: (context) => _GridSizeSheet(
         cols: base.cols,
         rows: base.rows,
-        onChanged: (c, r) => _set(base.resized(c, r)),
+        onChanged: (c, r) => _setAll(base.resized(c, r)),
       ),
     );
   }
 
+  /// The folders a widget can move into from here: those on the pages in
+  /// view, and the folder or deck around them.
+  List<(String?, String)> _moveTargets(PlacedWidget w) => [
+    if (_path.isNotEmpty)
+      switch (_path.length) {
+        1 => (null, 'Move out of this folder'),
+        _ => (_path[_path.length - 2].folder, 'Move out to ${_draft.folder(_path[_path.length - 2].folder)?.name ?? 'the folder'}'),
+      },
+    for (final p in _view.pages)
+      for (final o in p.widgets)
+        if (o.folderId case final f? when f != w.folderId && _draft.canMoveInto(w, f))
+          (f, 'Move into ${_draft.folder(f)?.name ?? 'folder'}'),
+  ];
+
   Future<void> _widgetOptions(PlacedWidget w) async {
-    final control = widget.library.control(w.controlId);
+    final folder = w.folderId == null ? null : _draft.folder(w.folderId!);
+    final control = w.controlId == null ? null : widget.library.control(w.controlId!);
+    final targets = _moveTargets(w);
+    // Choices: page index; -1 remove; -2 open; -3 edit folder; -100 - i: move target i.
     final choice = await showModalBottomSheet<int>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: Text(control?.label ?? 'Widget', style: Theme.of(context).textTheme.titleMedium),
-              subtitle: Text('${control?.kind.describe() ?? ''} · ${w.width}×${w.height}'),
-            ),
-            for (var i = 0; i < _draft.pages.length; i++)
-              if (i != _page)
-                ListTile(
-                  leading: const Icon(Icons.drive_file_move_outline),
-                  title: Text('Move to page ${i + 1}'),
-                  onTap: () => Navigator.pop(context, i),
-                ),
-            if (_draft.pages.length < maxPages)
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
               ListTile(
-                leading: const Icon(Icons.add_to_photos_outlined),
-                title: const Text('Move to a new page'),
-                onTap: () => Navigator.pop(context, _draft.pages.length),
+                title: Text(folder?.name ?? control?.label ?? 'Widget', style: Theme.of(context).textTheme.titleMedium),
+                subtitle: Text(
+                  folder != null
+                      ? 'Folder · ${folder.widgetCount} ${folder.widgetCount == 1 ? 'widget' : 'widgets'} · ${w.width}×${w.height}'
+                      : '${control?.kind.describe() ?? ''} · ${w.width}×${w.height}',
+                ),
               ),
-            ListTile(
-              leading: Icon(Icons.delete_outline, color: Theme.of(context).colorScheme.error),
-              title: const Text('Remove from this phone'),
-              onTap: () => Navigator.pop(context, -1),
-            ),
-          ],
+              if (folder != null) ...[
+                ListTile(
+                  leading: const Icon(Icons.folder_open),
+                  title: const Text('Open folder'),
+                  onTap: () => Navigator.pop(context, -2),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.drive_file_rename_outline),
+                  title: const Text('Rename or recolor'),
+                  onTap: () => Navigator.pop(context, -3),
+                ),
+              ],
+              for (var i = 0; i < _view.pages.length; i++)
+                if (i != _page)
+                  ListTile(
+                    leading: const Icon(Icons.drive_file_move_outline),
+                    title: Text('Move to page ${i + 1}'),
+                    onTap: () => Navigator.pop(context, i),
+                  ),
+              if (_view.pages.length < maxPages)
+                ListTile(
+                  leading: const Icon(Icons.add_to_photos_outlined),
+                  title: const Text('Move to a new page'),
+                  onTap: () => Navigator.pop(context, _view.pages.length),
+                ),
+              for (final (i, t) in targets.indexed)
+                ListTile(
+                  leading: Icon(t.$1 == null || _path.isNotEmpty && i == 0 ? Icons.drive_folder_upload : Icons.folder_outlined),
+                  title: Text(t.$2),
+                  onTap: () => Navigator.pop(context, -100 - i),
+                ),
+              ListTile(
+                leading: Icon(Icons.delete_outline, color: Theme.of(context).colorScheme.error),
+                title: Text(folder == null ? 'Remove from this phone' : 'Remove folder and its widgets'),
+                onTap: () => Navigator.pop(context, -1),
+              ),
+            ],
+          ),
         ),
       ),
     );
     if (choice == null || !mounted) return;
-    if (choice == -1) return _set(_draft.remove(w.id));
-    var a = _draft;
+    if (choice == -2) return _openFolder(folder!.id);
+    if (choice == -3) return _editFolder(folder!);
+    if (choice <= -100) {
+      final target = targets[-100 - choice].$1;
+      final moved = _draft.moveWidget(w, fromFolder: _folder, toFolder: target);
+      if (moved == null) return _toast('No room for it there');
+      HapticFeedback.lightImpact();
+      _setAll(moved.$1);
+      return _toast(target == null ? 'Moved to the deck' : 'Moved into ${_draft.folder(target)?.name ?? 'the folder'}');
+    }
+    if (choice == -1) {
+      if (folder != null && folder.widgetCount > 0) {
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text('Remove ${folder.name}?'),
+            content: const Text('Its widgets are removed from this phone too. The controls stay on the PC.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+              FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Remove')),
+            ],
+          ),
+        );
+        if (ok != true || !mounted) return;
+      }
+      return _set(_view.remove(w.id));
+    }
+    var a = _view;
     if (choice == a.pages.length) a = a.addPage()!;
     final spot = a.firstFree(choice, w.width, w.height);
     final moved = spot == null ? null : a.update(w.copyWith(col: spot.$1, row: spot.$2), toPage: choice);
@@ -208,10 +342,14 @@ class _DeckEditorState extends State<DeckEditor> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final view = _view;
+    final folder = _folder == null ? null : _draft.folder(_folder!);
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _cancel();
+        if (didPop) return;
+        if (_path.isNotEmpty) return _up();
+        _cancel();
       },
       child: Scaffold(
         appBar: AppBar(
@@ -224,7 +362,7 @@ class _DeckEditorState extends State<DeckEditor> {
             IconButton(
               tooltip: 'Delete page',
               icon: const Icon(Icons.delete_sweep_outlined),
-              onPressed: _draft.pages.length > 1 ? _deletePage : null,
+              onPressed: view.pages.length > 1 ? _deletePage : null,
             ),
             Padding(
               padding: const EdgeInsets.only(right: 8),
@@ -240,16 +378,41 @@ class _DeckEditorState extends State<DeckEditor> {
         body: SafeArea(
           child: Column(
             children: [
+              if (folder != null)
+                Material(
+                  color: Color(folder.argb).withValues(alpha: 0.18),
+                  child: Row(
+                    children: [
+                      IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back), onPressed: _up),
+                      const Icon(Icons.folder_open, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          folder.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Rename or recolor folder',
+                        icon: const Icon(Icons.drive_file_rename_outline),
+                        onPressed: () => _editFolder(folder),
+                      ),
+                    ],
+                  ),
+                ),
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.all(8),
                   child: PageView.builder(
+                    key: ValueKey(_folder),
                     controller: _pages,
                     // Widgets are dragged in edit mode; pages change with the bar below.
                     physics: const NeverScrollableScrollPhysics(),
-                    itemCount: _draft.pages.length,
+                    itemCount: view.pages.length,
                     itemBuilder: (context, i) => EditablePage(
-                      arrangement: _draft,
+                      arrangement: view,
                       page: i,
                       library: widget.library,
                       onChanged: _set,
@@ -269,7 +432,7 @@ class _DeckEditorState extends State<DeckEditor> {
                     ),
                     Flexible(
                       child: Text(
-                        'Page ${_page + 1} of ${_draft.pages.length}',
+                        'Page ${_page + 1} of ${view.pages.length}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(color: scheme.onSurfaceVariant),
@@ -278,9 +441,15 @@ class _DeckEditorState extends State<DeckEditor> {
                     IconButton(
                       tooltip: 'Next page',
                       icon: const Icon(Icons.chevron_right),
-                      onPressed: _page < _draft.pages.length - 1 ? () => _goTo(_page + 1) : null,
+                      onPressed: _page < view.pages.length - 1 ? () => _goTo(_page + 1) : null,
                     ),
                     const Spacer(),
+                    IconButton.filledTonal(
+                      tooltip: 'New folder',
+                      icon: const Icon(Icons.create_new_folder_outlined),
+                      onPressed: _newFolder,
+                    ),
+                    const SizedBox(width: 8),
                     FilledButton.tonalIcon(
                       onPressed: widget.library.controls.isEmpty ? null : _openDrawer,
                       icon: const Icon(Icons.add),
@@ -293,6 +462,80 @@ class _DeckEditorState extends State<DeckEditor> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Names a folder and picks its color. Pops `(name, color)`.
+class FolderDialog extends StatefulWidget {
+  const FolderDialog({super.key, required this.title, required this.name, required this.color});
+  final String title;
+  final String name;
+  final String color;
+
+  @override
+  State<FolderDialog> createState() => _FolderDialogState();
+}
+
+class _FolderDialogState extends State<FolderDialog> {
+  late final _name = TextEditingController(text: widget.name)
+    ..selection = TextSelection(baseOffset: 0, extentOffset: widget.name.length);
+  late var _color = widget.color;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  void _ok() => Navigator.pop(context, (_name.text.trim(), _color));
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: Text(widget.title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _name,
+            autofocus: true,
+            maxLength: maxLabelChars,
+            decoration: const InputDecoration(labelText: 'Name'),
+            onSubmitted: (_) => _ok(),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final c in folderColors)
+                Semantics(
+                  label: 'Color $c',
+                  selected: c == _color,
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () => setState(() => _color = c),
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: Color(0xFF000000 | int.parse(c.substring(1), radix: 16)),
+                        shape: BoxShape.circle,
+                        border: c == _color ? Border.all(color: scheme.onSurface, width: 3) : null,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(onPressed: _ok, child: const Text('OK')),
+      ],
     );
   }
 }
@@ -406,7 +649,8 @@ class _EditablePageState extends State<EditablePage> {
   }
 
   Widget _buildWidget(PlacedWidget w, GridGeometry g, ColorScheme scheme) {
-    final control = widget.library.control(w.controlId);
+    final control = w.controlId == null ? null : widget.library.control(w.controlId!);
+    final folder = w.folderId == null ? null : _a.folder(w.folderId!);
     final isActive = w.id == _active;
     var rect = g.widgetRect(w);
     if (isActive && !_resizing) rect = rect.shift(_drag);
@@ -436,6 +680,7 @@ class _EditablePageState extends State<EditablePage> {
             fit: StackFit.expand,
             children: [
               if (control != null) ControlTile(control: control, interactive: false),
+              if (folder != null) IgnorePointer(child: FolderTile(folder: folder)),
               IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
@@ -484,9 +729,9 @@ class WidgetDrawer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final placed = <String, int>{};
-    for (final p in arrangement.pages) {
+    for (final p in [...arrangement.pages, for (final f in arrangement.folders) ...f.pages]) {
       for (final w in p.widgets) {
-        placed[w.controlId] = (placed[w.controlId] ?? 0) + 1;
+        if (w.controlId case final id?) placed[id] = (placed[id] ?? 0) + 1;
       }
     }
     final text = Theme.of(context).textTheme;

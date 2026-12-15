@@ -215,6 +215,7 @@ class CoreController extends ChangeNotifier {
     ObsStreamKind() => 'Go live',
     ObsMuteKind(:final input) => '$input mute',
     ObsVisibilityKind(:final source) => source,
+    MacroKind() => 'New macro',
     VmKind(:final target) => () {
       final channel = audio.channel(target);
       final name = channel == null ? '$target' : (channel.label.isEmpty ? channel.name : channel.label);
@@ -273,6 +274,10 @@ class CoreController extends ChangeNotifier {
   }
 
   Future<void> test(ButtonAction action) => _call(IpcMethods.testButton, {'action': action.toJson()});
+
+  /// Runs a macro's steps on this PC; completes when the last has run.
+  Future<void> testMacro(List<MacroStep> steps) =>
+      _call(IpcMethods.testMacro, {'steps': [for (final s in steps) s.toJson()]});
 
   /// The windows open on this PC, front first, for a focus button to pick.
   Future<List<WindowInfo>> listWindows() async {

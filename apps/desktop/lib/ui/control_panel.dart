@@ -9,6 +9,7 @@ import 'package:relay_protocol/relay_protocol.dart';
 
 import '../state/core_controller.dart';
 import 'key_names.dart';
+import 'macro_editor.dart';
 
 /// Side panel that edits the selected control.
 class ControlPanel extends StatelessWidget {
@@ -86,6 +87,7 @@ class _EditorState extends State<_Editor> {
           ObsStreamKind() => 'OBS stream',
           ObsMuteKind() => 'OBS mute',
           ObsVisibilityKind() => 'OBS show/hide source',
+          MacroKind() => 'Macro',
         }, style: text.titleLarge),
         const SizedBox(height: 16),
         TextField(
@@ -229,6 +231,15 @@ class _EditorState extends State<_Editor> {
               'Sources inside groups are not listed; you can show and hide a whole group.',
             ),
           ],
+          MacroKind(:final steps) => [
+            Text('Steps to run when tapped', style: text.titleSmall),
+            const SizedBox(height: 8),
+            MacroEditor(
+              steps: steps,
+              controller: widget.controller,
+              onChanged: (s) => _update(c.copyWith(kind: MacroKind(s))),
+            ),
+          ],
           ObsRecordKind() => [_obsHint(context, 'Starts recording, or stops it. It lights up while OBS is recording.')],
           ObsStreamKind() => [
             _obsHint(
@@ -249,6 +260,12 @@ class _EditorState extends State<_Editor> {
                 icon: const Icon(Icons.play_arrow),
                 label: const Text('Test'),
               ),
+            if (kind case MacroKind())
+              OutlinedButton.icon(
+                onPressed: kind.isComplete ? () => _testMacro(context, kind) : null,
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('Test'),
+              ),
             const Spacer(),
             TextButton.icon(
               style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
@@ -264,6 +281,9 @@ class _EditorState extends State<_Editor> {
             'Test presses the hotkey after 3 seconds, so you can switch to the window it is meant for.',
           ButtonKind(action: LaunchAction()) => 'Test runs the program on this PC now.',
           ButtonKind(action: FocusAction()) => 'Test brings the window to the front now.',
+          MacroKind(:final hasHotkey) => hasHotkey
+              ? 'Test runs every step on this PC after 3 seconds, so you can switch to the window its hotkeys are meant for.'
+              : 'Test runs every step on this PC now.',
           _ => 'Deleting a control also removes it from every phone.',
         }, style: text.bodySmall),
       ],
@@ -279,6 +299,22 @@ class _EditorState extends State<_Editor> {
       style: Theme.of(context).textTheme.bodySmall,
     ),
   );
+
+  Future<void> _testMacro(BuildContext context, MacroKind kind) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (kind.hasHotkey) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Running the macro in 3 seconds…'), duration: Duration(seconds: 3)),
+      );
+      await Future<void>.delayed(const Duration(seconds: 3));
+    }
+    try {
+      await widget.controller.testMacro(kind.steps);
+      messenger.showSnackBar(const SnackBar(content: Text('The macro ran to the end.')));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Test failed: $e')));
+    }
+  }
 
   Future<void> _test(BuildContext context, ButtonAction action) async {
     final messenger = ScaffoldMessenger.of(context);

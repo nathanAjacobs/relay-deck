@@ -23,6 +23,12 @@ const int maxTitleChars = 256;
 /// Longest OBS scene or source name a control may name.
 const int maxObsNameChars = 256;
 
+/// Most steps a macro may have.
+const int maxMacroSteps = 50;
+
+/// Longest wait, in milliseconds, one macro step may hold.
+const int maxMacroDelayMs = 60000;
+
 enum Modifier {
   ctrl('Ctrl'),
   alt('Alt'),
@@ -254,6 +260,7 @@ sealed class ControlKind {
     'obsStream' => const ObsStreamKind(),
     'obsMute' => ObsMuteKind(j['input'] as String),
     'obsVisibility' => ObsVisibilityKind(j['scene'] as String, j['source'] as String),
+    'macro' => MacroKind([for (final s in j['steps'] as List) MacroStep.fromJson(s as Map<String, dynamic>)]),
     final t => throw FormatException('unknown control type $t'),
   };
 }
@@ -408,6 +415,242 @@ class ObsVisibilityKind extends ObsKind {
   @override
   String describe() => 'OBS show/hide "$source" in "$scene"';
 }
+
+/// Keys of a macro's values, as in `controlState`.
+abstract final class MacroKeys {
+  /// 1 while the macro runs.
+  static const running = 'running';
+}
+
+/// Runs its steps in order, one after another, when tapped.
+class MacroKind extends ControlKind {
+  const MacroKind(this.steps);
+  final List<MacroStep> steps;
+
+  @override
+  String get type => 'macro';
+  @override
+  Map<String, dynamic> fields() => {'steps': [for (final s in steps) s.toJson()]};
+  @override
+  (int, int) get defaultSize => (1, 1);
+  @override
+  String describe() => switch (steps) {
+    [] => 'Macro with no steps',
+    [final only] => only.describe(),
+    [final first, ...] => '${first.describe()}, then ${steps.length - 1} more',
+  };
+
+  /// Whether every step is filled in, so the macro can be saved and tested.
+  bool get isComplete => steps.isNotEmpty && steps.length <= maxMacroSteps && steps.every((s) => s.isComplete);
+
+  /// Whether it presses a hotkey, which a test should hold back a moment for.
+  bool get hasHotkey => steps.any((s) => s is ActionStep && s.action is HotkeyAction);
+}
+
+/// What a macro step does to something that is on or off. Turning on what is
+/// already on, or off what is already off, does nothing.
+enum SwitchMode {
+  toggle,
+  on,
+  off;
+
+  static SwitchMode fromJson(String? s) =>
+      SwitchMode.values.firstWhere((m) => m.name == s, orElse: () => throw FormatException('unknown mode $s'));
+}
+
+/// One step of a macro.
+sealed class MacroStep {
+  const MacroStep();
+
+  String get type;
+
+  Map<String, dynamic> fields();
+
+  Map<String, dynamic> toJson() => {'type': type, ...fields()};
+
+  /// Short description, e.g. `Wait 0.5 s` or `Mute "Mic/Aux"`.
+  String describe();
+
+  /// Whether it is filled in enough to run.
+  bool get isComplete => true;
+
+  static MacroStep fromJson(Map<String, dynamic> j) => switch (j['type']) {
+    'action' => ActionStep(ButtonAction.fromJson(j['action'] as Map<String, dynamic>)),
+    'delay' => DelayStep(j['ms'] as int),
+    'obsScene' => ObsSceneStep(j['scene'] as String),
+    'obsRecord' => ObsRecordStep(SwitchMode.fromJson(j['mode'] as String?)),
+    'obsStream' => ObsStreamStep(SwitchMode.fromJson(j['mode'] as String?)),
+    'obsMute' => ObsMuteStep(j['input'] as String, SwitchMode.fromJson(j['mode'] as String?)),
+    'obsVisibility' => ObsVisibilityStep(
+      j['scene'] as String,
+      j['source'] as String,
+      SwitchMode.fromJson(j['mode'] as String?),
+    ),
+    'vmMute' => VmMuteStep(VmTarget.fromJson(j['target'] as Map<String, dynamic>), SwitchMode.fromJson(j['mode'] as String?)),
+    final t => throw FormatException('unknown macro step $t'),
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is MacroStep && other.type == type && _jsonEquals(other.toJson(), toJson());
+
+  @override
+  int get hashCode => Object.hash(type, toJson().toString());
+}
+
+bool _jsonEquals(Object? a, Object? b) => switch ((a, b)) {
+  (Map a, Map b) => a.length == b.length && a.keys.every((k) => b.containsKey(k) && _jsonEquals(a[k], b[k])),
+  (List a, List b) => a.length == b.length && a.indexed.every((e) => _jsonEquals(e.$2, b[e.$1])),
+  _ => a == b,
+};
+
+/// Does what a button would: press a hotkey, start a program or bring a
+/// window to the front.
+class ActionStep extends MacroStep {
+  const ActionStep(this.action);
+  final ButtonAction action;
+
+  @override
+  String get type => 'action';
+  @override
+  Map<String, dynamic> fields() => {'action': action.toJson()};
+  @override
+  String describe() => action.describe();
+  @override
+  bool get isComplete => switch (action) {
+    LaunchAction(:final program) => program.trim().isNotEmpty,
+    FocusAction(:final isComplete) => isComplete,
+    HotkeyAction() => true,
+  };
+}
+
+/// Waits before the next step.
+class DelayStep extends MacroStep {
+  const DelayStep(this.ms);
+  final int ms;
+
+  @override
+  String get type => 'delay';
+  @override
+  Map<String, dynamic> fields() => {'ms': ms};
+  @override
+  String describe() => 'Wait ${formatDelay(ms)}';
+  @override
+  bool get isComplete => ms >= 0 && ms <= maxMacroDelayMs;
+
+  /// `250 ms`, `1 s`, `1.5 s`.
+  static String formatDelay(int ms) {
+    if (ms < 1000) return '$ms ms';
+    final s = ms / 1000;
+    return '${s == s.roundToDouble() ? s.toInt() : s} s';
+  }
+}
+
+/// Switches OBS to a scene.
+class ObsSceneStep extends MacroStep {
+  const ObsSceneStep(this.scene);
+  final String scene;
+
+  @override
+  String get type => 'obsScene';
+  @override
+  Map<String, dynamic> fields() => {'scene': scene};
+  @override
+  String describe() => 'Switch OBS to "$scene"';
+  @override
+  bool get isComplete => scene.trim().isNotEmpty;
+}
+
+/// Starts or stops recording in OBS.
+class ObsRecordStep extends MacroStep {
+  const ObsRecordStep([this.mode = SwitchMode.toggle]);
+  final SwitchMode mode;
+
+  @override
+  String get type => 'obsRecord';
+  @override
+  Map<String, dynamic> fields() => {'mode': mode.name};
+  @override
+  String describe() => switch (mode) {
+    SwitchMode.toggle => 'Start or stop recording',
+    SwitchMode.on => 'Start recording',
+    SwitchMode.off => 'Stop recording',
+  };
+}
+
+/// Starts or stops streaming in OBS.
+class ObsStreamStep extends MacroStep {
+  const ObsStreamStep([this.mode = SwitchMode.toggle]);
+  final SwitchMode mode;
+
+  @override
+  String get type => 'obsStream';
+  @override
+  Map<String, dynamic> fields() => {'mode': mode.name};
+  @override
+  String describe() => switch (mode) {
+    SwitchMode.toggle => 'Start or stop streaming',
+    SwitchMode.on => 'Start streaming',
+    SwitchMode.off => 'Stop streaming',
+  };
+}
+
+/// Mutes or unmutes an OBS audio source.
+class ObsMuteStep extends MacroStep {
+  const ObsMuteStep(this.input, [this.mode = SwitchMode.toggle]);
+  final String input;
+  final SwitchMode mode;
+
+  @override
+  String get type => 'obsMute';
+  @override
+  Map<String, dynamic> fields() => {'input': input, 'mode': mode.name};
+  @override
+  String describe() => '${_muteVerb(mode)} OBS "$input"';
+  @override
+  bool get isComplete => input.trim().isNotEmpty;
+}
+
+/// Shows or hides a top-level source or group of an OBS scene.
+class ObsVisibilityStep extends MacroStep {
+  const ObsVisibilityStep(this.scene, this.source, [this.mode = SwitchMode.toggle]);
+  final String scene;
+  final String source;
+  final SwitchMode mode;
+
+  @override
+  String get type => 'obsVisibility';
+  @override
+  Map<String, dynamic> fields() => {'scene': scene, 'source': source, 'mode': mode.name};
+  @override
+  String describe() => '${switch (mode) {
+    SwitchMode.toggle => 'Show/hide',
+    SwitchMode.on => 'Show',
+    SwitchMode.off => 'Hide',
+  }} "$source" in "$scene"';
+  @override
+  bool get isComplete => scene.trim().isNotEmpty && source.trim().isNotEmpty;
+}
+
+/// Mutes or unmutes a Voicemeeter strip or bus.
+class VmMuteStep extends MacroStep {
+  const VmMuteStep(this.target, [this.mode = SwitchMode.toggle]);
+  final VmTarget target;
+  final SwitchMode mode;
+
+  @override
+  String get type => 'vmMute';
+  @override
+  Map<String, dynamic> fields() => {'target': target.toJson(), 'mode': mode.name};
+  @override
+  String describe() => '${_muteVerb(mode)} $target';
+}
+
+String _muteVerb(SwitchMode mode) => switch (mode) {
+  SwitchMode.toggle => 'Mute/unmute',
+  SwitchMode.on => 'Mute',
+  SwitchMode.off => 'Unmute',
+};
 
 class DeckControl {
   const DeckControl({required this.id, required this.label, required this.color, required this.kind});

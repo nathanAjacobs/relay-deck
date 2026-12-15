@@ -30,6 +30,21 @@ The deck is split in two, like widgets on an Android home screen:
   | `obsStream` | starts or stops streaming | `active`: 1 while live |
   | `obsMute` | toggles the mute of the OBS audio source `input` | `mute`: 0 or 1 |
   | `obsVisibility` | shows or hides `source`, a source or group at the top level of `scene` | `visible`: 0 or 1 |
+  | `macro` | runs its `steps` (1–50) in order, each after the one before has finished, stopping at the first that fails (see below) | `running`: 1 while its steps after a wait run |
+
+  A macro step is one of:
+
+  | Step | What it does |
+  |---|---|
+  | `action` | runs `action`, as a `button` would: `hotkey`, `launch` or `focus` |
+  | `delay` | waits `ms` milliseconds (0–60000) |
+  | `obsScene` | switches OBS's program scene to `scene` |
+  | `obsRecord`, `obsStream` | starts (`mode: "on"`), stops (`"off"`) or toggles (`"toggle"`) recording or streaming |
+  | `obsMute` | mutes (`on`), unmutes (`off`) or toggles the OBS audio source `input` |
+  | `obsVisibility` | shows (`on`), hides (`off`) or toggles `source` in `scene` |
+  | `vmMute` | mutes (`on`), unmutes (`off`) or toggles the Voicemeeter `target` |
+
+  Turning on what is already on, or off what is already off, does nothing; starting a recording that already runs is not an error. When a phone presses a macro, the core runs the steps before its first `delay` at once and answers the press with the first one's error, as `step N failed: …`. It runs the rest in the background, reporting `running: 1` until they end; their errors are only logged. Pressing a macro that is still running fails. A macro cannot contain another, so it always ends.
 
   Voicemeeter targets are `{ "kind": "strip" | "bus", "index": 0–7 }`. OBS scenes and sources are named as OBS names them (1–256 characters).
 
@@ -43,7 +58,9 @@ The deck is split in two, like widgets on an Android home screen:
 
   There is one routing button per bus: A1/B1 on Standard, A1–A3/B1–B2 on Banana, and A1–A5/B1–B3 on Potato. A parameter Voicemeeter refuses to read is left out.
 
-- **An arrangement** belongs to one phone, and the PC stores it so it survives reinstalls. It is a snap grid of `cols × rows` cells (2–8 × 2–12, 4 × 6 by default) and up to 10 pages. Each widget places one control at `col`, `row` with a `width` and `height` in cells. Widgets on a page can't overlap or leave the grid, and the same control may be placed more than once. A new phone gets the template arrangement; deleting a control on the PC removes its widgets from every arrangement.
+- **An arrangement** belongs to one phone, and the PC stores it so it survives reinstalls. It is a snap grid of `cols × rows` cells (2–8 × 2–12, 4 × 6 by default) and up to 10 pages. Each widget places one control (`controlId`) or one folder (`folderId`), never both, at `col`, `row` with a `width` and `height` in cells. Widgets on a page can't overlap or leave the grid, and the same control may be placed more than once. A new phone gets the template arrangement; deleting a control on the PC removes its widgets from every arrangement, folders included.
+
+  `folders` (left out when empty) lists up to 50 folders, each `{ id, name, color, pages }`: a name of up to 64 characters, a `#RRGGBB` color, and 1 to 10 pages on the same grid, holding widgets as the deck's pages do. Each folder is opened by exactly one widget, on the deck's pages or in another folder, and every folder must be reachable from the deck, so folders nest as a tree. Widget ids are unique across the deck and all folders. On the phone, tapping a folder shows its pages; the back button, the corner back button when the top bar is hidden, and the system back gesture return to the page it was opened from. Removing a folder's widget removes the folder and everything in it from the phone.
 
 Both are versioned. The PC assigns the next version on each save. `protocol/fixtures/library.json` and `arrangement.json` are examples.
 
@@ -78,6 +95,7 @@ Both are tested against the same golden JSON in `protocol/fixtures`, so any drif
 | `getSupportedKeys` | none | `{ keys: [{name, group}] }` |
 | `saveLibrary` | `{ library }` | `{ library }`. The core validates the library, assigns the next version, saves it, drops widgets of deleted controls from every arrangement, and pushes the changes to phones. |
 | `testButton` | `{ action }` | `null`. The core runs the action on this PC. |
+| `testMacro` | `{ steps }` | `null` once every step has run, or the first failure as `step N failed: …`. The core runs the steps on this PC. |
 | `listWindows` | none | `{ windows: [{title, path}] }`: the windows Alt+Tab shows, front first, for picking a `focus` button's window. `path` is the executable's, empty if Windows would not say. |
 | `startPairing` | none | `{ code, qrPayload, expiresAt }` |
 | `cancelPairing` | none | `null` |
@@ -176,7 +194,7 @@ phone → ping   PC → pong                  // every 15 s; the PC drops sessio
 
 **Phones send only control ids.** The PC looks up what a control does in its own library, so a phone can trigger configured controls but never arbitrary keystrokes or Voicemeeter parameters. If a press carries a stale `libraryVersion`, the PC refuses it and sends the current library. The PC clamps fader values to the gain range and ignores `setValue` for controls that aren't faders.
 
-**Live values.** `controlState.values` maps each Voicemeeter control's id to its values by key. A `vmGain` control has `gain` plus a key per button it has (`mute`, `solo`, `mono`, `A1`, …), and a `vmMute` control has `mute`. Later messages carry only the keys that changed. The phone draws a channel strip's buttons from the keys it has received, so it needs no knowledge of editions. When the PC saves a library that redefines a control, the phone drops that control's values, and the PC then reports all of them again. A press with a `param` is accepted only for a channel strip, and only for a button its edition has. When `available` is false (Voicemeeter isn't running) the phone disables those widgets. OBS controls have `active` or `mute`, and `obsAvailable` likewise disables them while the core isn't connected to OBS. An `obsMute` for a source OBS doesn't have, or one without audio, has no value, and neither has an `obsVisibility` whose scene has no such top-level item. Visibility belongs to a source's item in one scene, so the same source in two scenes is two independent toggles. If a scene holds the source twice, the control follows the topmost. The PC polls Voicemeeter every 20 ms, so changes made in the Voicemeeter window reach the phone too. While a finger is on a fader, and for 600 ms after, the phone ignores incoming values for it so its own echo doesn't make the knob jump; it sends at most one `setValue` per 40 ms while dragging.
+**Live values.** `controlState.values` maps each Voicemeeter control's id to its values by key. A `vmGain` control has `gain` plus a key per button it has (`mute`, `solo`, `mono`, `A1`, …), and a `vmMute` control has `mute`. Later messages carry only the keys that changed. The phone draws a channel strip's buttons from the keys it has received, so it needs no knowledge of editions. When the PC saves a library that redefines a control, the phone drops that control's values, and the PC then reports all of them again. A press with a `param` is accepted only for a channel strip, and only for a button its edition has. When `available` is false (Voicemeeter isn't running) the phone disables those widgets. OBS controls have `active` or `mute`, and `obsAvailable` likewise disables them while the core isn't connected to OBS. A macro has `running`, and is never disabled, since its steps may need neither. An `obsMute` for a source OBS doesn't have, or one without audio, has no value, and neither has an `obsVisibility` whose scene has no such top-level item. Visibility belongs to a source's item in one scene, so the same source in two scenes is two independent toggles. If a scene holds the source twice, the control follows the topmost. The PC polls Voicemeeter every 20 ms, so changes made in the Voicemeeter window reach the phone too. While a finger is on a fader, and for 600 ms after, the phone ignores incoming values for it so its own echo doesn't make the knob jump; it sends at most one `setValue` per 40 ms while dragging.
 
 **OBS.** The core connects to obs-websocket 5 (built into OBS 28 and later; default port 4455), authenticating with the saved password, and subscribes to scene, input, output and scene item events. It retries every 3 seconds while OBS is unreachable, and every 30 after a refused password or right away when the settings change. Presses wait up to 3 seconds for OBS's answer, and OBS's refusal comes back as the `pressResult` error. OBS control is off until turned on in the desktop app.
 
@@ -184,8 +202,8 @@ phone → ping   PC → pong                  // every 15 s; the PC drops sessio
 
 ## Security notes
 
-- **Protocol version 5** added the `focus` button action. **Version 4** added the `launch` button action. **Version 3** added OBS controls and `controlState.obsAvailable`. **Version 2** added the library, arrangements and Voicemeeter. A phone refuses a PC whose `serverHello` carries another version and tells the user to update. The pairing QR code is unchanged (`v=1`).
+- **Protocol version 7** added folders to arrangements and `folderId` widgets. **Version 6** added the `macro` control and the `testMacro` request. **Version 5** added the `focus` button action. **Version 4** added the `launch` button action. **Version 3** added OBS controls and `controlState.obsAvailable`. **Version 2** added the library, arrangements and Voicemeeter. A phone refuses a PC whose `serverHello` carries another version and tells the user to update. The pairing QR code is unchanged (`v=1`).
 - **The pairing proof is not a PAKE.** The PC proves knowledge of the code first, so anyone on the LAN who connects while a window is open gets one HMAC they could attack offline. With an 80-bit code this is impractical, and the window is short-lived and single-use.
 - **Revoking a phone** is done in the PC's Devices list. This deletes its secret and drops its session. "Forget this PC" on the phone only clears the phone's copy.
 - **Elevated windows.** Windows blocks synthetic input to elevated (administrator) windows unless the core itself runs elevated, because of UIPI. Hotkeys aimed at such windows silently do nothing.
-- **Program launches.** A launch button runs whatever program the PC's owner set in the library, as the logged-in user. A phone can only press it; it cannot choose the program or its arguments. A program that asks for administrator rights shows the UAC prompt on the PC.
+- **Program launches.** A launch button runs whatever program the PC's owner set in the library, as the logged-in user. A phone can only press it; it cannot choose the program or its arguments. A program that asks for administrator rights shows the UAC prompt on the PC. The same holds for a macro's steps.

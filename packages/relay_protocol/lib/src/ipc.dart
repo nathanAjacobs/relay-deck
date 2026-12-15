@@ -14,6 +14,7 @@ abstract final class IpcMethods {
   static const getSupportedKeys = 'getSupportedKeys';
   static const saveLibrary = 'saveLibrary';
   static const testButton = 'testButton';
+  static const testMacro = 'testMacro';
   static const startPairing = 'startPairing';
   static const cancelPairing = 'cancelPairing';
   static const removeDevice = 'removeDevice';

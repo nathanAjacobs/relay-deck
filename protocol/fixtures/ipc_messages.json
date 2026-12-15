@@ -3,6 +3,7 @@
     { "id": 1, "method": "getState", "params": null },
     { "id": 2, "method": "saveLibrary", "params": { "library": { "version": 0, "controls": [] } } },
     { "id": 3, "method": "testButton", "params": { "action": { "type": "hotkey", "modifiers": ["win"], "key": "D" } } },
+    { "id": 6, "method": "testMacro", "params": { "steps": [ { "type": "delay", "ms": 250 }, { "type": "obsRecord", "mode": "on" } ] } },
     { "id": 4, "method": "removeDevice", "params": { "deviceId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" } },
     { "id": 5, "method": "setObsSettings", "params": { "enabled": true, "host": "127.0.0.1", "port": 4455, "password": "hunter2" } }
   ],

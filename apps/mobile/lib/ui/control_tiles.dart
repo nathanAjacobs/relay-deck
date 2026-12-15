@@ -27,6 +27,12 @@ class ControlTile extends StatelessWidget {
     final live = client.live;
     final tile = switch (control.kind) {
       ButtonKind() => ButtonTile(control: control, enabled: enabled, onPress: () => client.press(control)),
+      MacroKind() => ButtonTile(
+        control: control,
+        enabled: enabled,
+        onPress: () => client.press(control),
+        values: live.values(control.id),
+      ),
       VmMuteKind() => MuteTile(
         control: control,
         values: live.values(control.id),
@@ -65,18 +71,71 @@ class ControlTile extends StatelessWidget {
 
 Color _onColor(Color c) => c.computeLuminance() > 0.5 ? Colors.black87 : Colors.white;
 
+/// A folder: its name over a folder icon. Tapping it opens its pages.
+class FolderTile extends StatelessWidget {
+  const FolderTile({super.key, required this.folder, this.onOpen});
+  final DeckFolder folder;
+
+  /// Null in edit mode, where the editor takes the taps.
+  final VoidCallback? onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Color(folder.argb);
+    final on = _onColor(base);
+    final tile = DecoratedBox(
+      decoration: BoxDecoration(
+        color: base,
+        borderRadius: BorderRadius.circular(_radius),
+        boxShadow: const [BoxShadow(blurRadius: 6, offset: Offset(0, 3), color: Colors.black38)],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(6),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Flexible(child: FittedBox(child: Icon(Icons.folder_open, color: on.withValues(alpha: 0.85), size: 28))),
+            Text(
+              folder.name,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: on, fontWeight: FontWeight.w600, fontSize: 15),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (onOpen == null) return tile;
+    return Semantics(
+      button: true,
+      label: 'Open folder ${folder.name}',
+      excludeSemantics: true,
+      child: GestureDetector(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onOpen!();
+        },
+        child: tile,
+      ),
+    );
+  }
+}
+
 void _showError(BuildContext context, Object e) {
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text('$e'), duration: const Duration(seconds: 2)));
 }
 
-/// A button that runs its action on the PC when tapped.
+/// A button that runs its action on the PC when tapped. A macro's button
+/// also shows, from [values], while it runs.
 class ButtonTile extends StatefulWidget {
-  const ButtonTile({super.key, required this.control, required this.enabled, required this.onPress});
+  const ButtonTile({super.key, required this.control, required this.enabled, required this.onPress, this.values});
   final DeckControl control;
   final bool enabled;
   final Future<void> Function() onPress;
+  final ValueListenable<Map<String, double>>? values;
 
   @override
   State<ButtonTile> createState() => _ButtonTileState();
@@ -128,12 +187,35 @@ class _ButtonTileState extends State<ButtonTile> {
             ),
             padding: const EdgeInsets.all(6),
             alignment: Alignment.center,
-            child: Text(
-              c.label,
-              textAlign: TextAlign.center,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: _onColor(base), fontWeight: FontWeight.w600, fontSize: 15),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Text(
+                  c.label,
+                  textAlign: TextAlign.center,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: _onColor(base), fontWeight: FontWeight.w600, fontSize: 15),
+                ),
+                if (widget.values case final values?)
+                  Positioned(
+                    top: 0,
+                    right: 0,
+                    child: ValueListenableBuilder(
+                      valueListenable: values,
+                      builder: (context, v, _) => (v[MacroKeys.running] ?? 0) >= 0.5
+                          ? SizedBox.square(
+                              dimension: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: _onColor(base),
+                                semanticsLabel: 'Running',
+                              ),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+              ],
             ),
           ),
         ),

@@ -60,6 +60,7 @@ IconData controlIcon(ControlKind kind) => switch (kind) {
   ObsStreamKind() => Icons.sensors,
   ObsMuteKind() => Icons.mic_off,
   ObsVisibilityKind() => Icons.visibility_outlined,
+  MacroKind() => Icons.playlist_play,
 };
 
 class _Toolbar extends StatelessWidget {
@@ -123,6 +124,7 @@ class _AddMenu extends StatelessWidget {
         item('Hotkey', const ButtonKind(HotkeyAction(modifiers: [Modifier.ctrl], key: 'C'))),
         item('Program launcher', const ButtonKind(LaunchAction(program: ''))),
         item('Window switcher', const ButtonKind(FocusAction())),
+        item('Macro', const MacroKind([])),
         const Divider(),
         item('Voicemeeter channel strip', const VmGainKind(VmTarget.strip(0))),
         item('Voicemeeter mute', const VmMuteKind(VmTarget.strip(0))),

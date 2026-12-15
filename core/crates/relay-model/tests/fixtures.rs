@@ -1,7 +1,9 @@
 //! Golden JSON shared with the Dart package: every fixture must parse into the
 //! Rust types and serialize back to the identical JSON.
 
-use relay_model::ipc::{AudioStatus, IpcEvent, IpcRequest, IpcResponse, ObsStatus, SetObsSettingsParams, StateSnapshot};
+use relay_model::ipc::{
+    AudioStatus, IpcEvent, IpcRequest, IpcResponse, ObsStatus, SetObsSettingsParams, StateSnapshot, TestMacroParams,
+};
 use relay_model::wire::NetMessage;
 use relay_model::{Arrangement, Library};
 use serde::{de::DeserializeOwned, Serialize};
@@ -43,6 +45,15 @@ fn net_message_fixtures() {
     }
 }
 
+/// The Dart package checks this same fixture value against its own constant,
+/// so bumping the version on one side only fails a test instead of pairing.
+#[test]
+fn protocol_version_matches_fixture() {
+    let all = fixture("net_messages.json");
+    let hello = all.as_array().unwrap().iter().find(|m| m["type"] == "serverHello").unwrap();
+    assert_eq!(hello["protocolVersion"], relay_model::PROTOCOL_VERSION);
+}
+
 #[test]
 fn ipc_fixtures() {
     let f = fixture("ipc_messages.json");
@@ -50,6 +61,9 @@ fn ipc_fixtures() {
         let req: IpcRequest = round_trip(r);
         if req.method == "setObsSettings" {
             round_trip::<SetObsSettingsParams>(&req.params);
+        }
+        if req.method == "testMacro" {
+            round_trip::<TestMacroParams>(&req.params);
         }
     }
     for r in f["responses"].as_array().unwrap() {
