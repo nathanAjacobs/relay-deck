@@ -19,6 +19,14 @@ pub const MAX_PATH_CHARS: usize = 1024;
 /// Longest argument string a launch button may pass (Windows caps a whole
 /// command line at 32,767 characters).
 pub const MAX_ARGUMENTS_CHARS: usize = 8192;
+/// Longest window title text a focus button may look for.
+pub const MAX_TITLE_CHARS: usize = 256;
+/// Most steps a macro may have.
+pub const MAX_MACRO_STEPS: usize = 50;
+/// Longest wait, in milliseconds, one macro step may hold.
+pub const MAX_MACRO_DELAY_MS: u32 = 60_000;
+/// `controlState` key of a macro: 1 while it runs.
+pub const MACRO_RUNNING: &str = "running";
 /// `controlState` key of an OBS scene, record or stream control: 1 while
 /// that scene is on program, or while recording or live.
 pub const OBS_ACTIVE: &str = "active";
@@ -69,6 +77,54 @@ pub enum ControlKind {
     /// Shows or hides a source or group at the top level of an OBS scene,
     /// showing the live state.
     ObsVisibility { scene: String, source: String },
+    /// Runs its steps in order, one after another, when tapped.
+    Macro { steps: Vec<MacroStep> },
+}
+
+/// One step of a macro.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum MacroStep {
+    /// Does what a button would: press a hotkey, start a program or bring a
+    /// window to the front.
+    Action { action: Action },
+    /// Waits `ms` milliseconds before the next step.
+    Delay { ms: u32 },
+    /// Switches OBS to a scene.
+    ObsScene { scene: String },
+    /// Starts (`on`) or stops (`off`) recording in OBS, or toggles it.
+    ObsRecord { mode: SwitchMode },
+    /// Starts (`on`) or stops (`off`) streaming in OBS, or toggles it.
+    ObsStream { mode: SwitchMode },
+    /// Mutes (`on`) or unmutes (`off`) an OBS audio source, or toggles it.
+    ObsMute { input: String, mode: SwitchMode },
+    /// Shows (`on`) or hides (`off`) a top-level source or group of an OBS
+    /// scene, or toggles it.
+    ObsVisibility { scene: String, source: String, mode: SwitchMode },
+    /// Mutes (`on`) or unmutes (`off`) a Voicemeeter strip or bus, or toggles it.
+    VmMute { target: VmTarget, mode: SwitchMode },
+}
+
+/// What a macro step does to something that is on or off. Turning on what
+/// is already on, or off what is already off, does nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SwitchMode {
+    #[default]
+    Toggle,
+    On,
+    Off,
+}
+
+impl SwitchMode {
+    /// The new state, given the current one.
+    pub fn apply(self, current: bool) -> bool {
+        match self {
+            SwitchMode::Toggle => !current,
+            SwitchMode::On => true,
+            SwitchMode::Off => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +142,18 @@ pub enum Action {
         arguments: String,
         #[serde(default)]
         working_dir: String,
+    },
+    /// Bring a window to the front, restoring it if minimized. A window
+    /// matches when its process is `program` (an executable name like
+    /// `chrome.exe`, `.exe` optional, or a full path) and its title contains
+    /// `title`, both ignoring case; an empty one matches any. When the front
+    /// window already matches, the next matching window comes forward, so
+    /// repeated taps cycle through them.
+    Focus {
+        #[serde(default)]
+        program: String,
+        #[serde(default)]
+        title: String,
     },
 }
 
@@ -207,7 +275,8 @@ impl ControlKind {
             | ControlKind::ObsRecord
             | ControlKind::ObsStream
             | ControlKind::ObsMute { .. }
-            | ControlKind::ObsVisibility { .. } => (1, 1),
+            | ControlKind::ObsVisibility { .. }
+            | ControlKind::Macro { .. } => (1, 1),
             ControlKind::VmGain { .. } => (2, 4),
             ControlKind::VmMeter { .. } => (1, 2),
         }
@@ -253,8 +322,12 @@ pub enum LibraryError {
     BadTarget(String),
     #[error("\"{0}\" needs a program of 1 to {MAX_PATH_CHARS} characters, arguments of at most {MAX_ARGUMENTS_CHARS} and a working folder of at most {MAX_PATH_CHARS}")]
     BadLaunch(String),
+    #[error("\"{0}\" needs a program or window title to look for: a program of at most {MAX_PATH_CHARS} characters and a title of at most {MAX_TITLE_CHARS}")]
+    BadFocus(String),
     #[error("\"{0}\" needs an OBS scene or source name of 1 to {MAX_OBS_NAME_CHARS} characters")]
     BadObsName(String),
+    #[error("\"{0}\" needs 1 to {MAX_MACRO_STEPS} steps, each wait at most {secs} seconds", secs = MAX_MACRO_DELAY_MS / 1000)]
+    BadMacro(String),
 }
 
 impl Library {
@@ -301,24 +374,7 @@ impl Library {
                 return Err(LibraryError::BadColor(c.color.clone()));
             }
             match &c.kind {
-                ControlKind::Button { action: Action::Hotkey { modifiers, key } } => {
-                    if crate::keys::find(key).is_none() {
-                        return Err(LibraryError::UnknownKey(key.clone()));
-                    }
-                    let unique: HashSet<_> = modifiers.iter().collect();
-                    if unique.len() != modifiers.len() {
-                        return Err(LibraryError::DuplicateModifier(c.label.clone()));
-                    }
-                }
-                ControlKind::Button { action: Action::Launch { program, arguments, working_dir } } => {
-                    if program.trim().is_empty()
-                        || program.chars().count() > MAX_PATH_CHARS
-                        || arguments.chars().count() > MAX_ARGUMENTS_CHARS
-                        || working_dir.chars().count() > MAX_PATH_CHARS
-                    {
-                        return Err(LibraryError::BadLaunch(c.label.clone()));
-                    }
-                }
+                ControlKind::Button { action } => validate_action(&c.label, action)?,
                 ControlKind::ObsScene { scene: name } | ControlKind::ObsMute { input: name } => {
                     if !is_obs_name(name) {
                         return Err(LibraryError::BadObsName(c.label.clone()));
@@ -329,6 +385,7 @@ impl Library {
                         return Err(LibraryError::BadObsName(c.label.clone()));
                     }
                 }
+                ControlKind::Macro { steps } => validate_macro(&c.label, steps)?,
                 other => {
                     if other.vm_target().is_some_and(|t| t.index > VM_MAX_INDEX) {
                         return Err(LibraryError::BadTarget(c.label.clone()));
@@ -337,6 +394,76 @@ impl Library {
             }
         }
         Ok(())
+    }
+}
+
+/// Checks a button's action, or a macro step's; `label` names the control in errors.
+fn validate_action(label: &str, action: &Action) -> Result<(), LibraryError> {
+    match action {
+        Action::Hotkey { modifiers, key } => {
+            if crate::keys::find(key).is_none() {
+                return Err(LibraryError::UnknownKey(key.clone()));
+            }
+            let unique: HashSet<_> = modifiers.iter().collect();
+            if unique.len() != modifiers.len() {
+                return Err(LibraryError::DuplicateModifier(label.into()));
+            }
+        }
+        Action::Launch { program, arguments, working_dir } => {
+            if program.trim().is_empty()
+                || program.chars().count() > MAX_PATH_CHARS
+                || arguments.chars().count() > MAX_ARGUMENTS_CHARS
+                || working_dir.chars().count() > MAX_PATH_CHARS
+            {
+                return Err(LibraryError::BadLaunch(label.into()));
+            }
+        }
+        Action::Focus { program, title } => {
+            if (program.trim().is_empty() && title.trim().is_empty())
+                || program.chars().count() > MAX_PATH_CHARS
+                || title.chars().count() > MAX_TITLE_CHARS
+            {
+                return Err(LibraryError::BadFocus(label.into()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks a macro's steps; `label` names the control in errors.
+pub fn validate_macro(label: &str, steps: &[MacroStep]) -> Result<(), LibraryError> {
+    if steps.is_empty() || steps.len() > MAX_MACRO_STEPS {
+        return Err(LibraryError::BadMacro(label.into()));
+    }
+    steps.iter().try_for_each(|step| validate_step(label, step))
+}
+
+fn validate_step(label: &str, step: &MacroStep) -> Result<(), LibraryError> {
+    let obs_names = |names: &[&String]| {
+        if names.iter().all(|n| is_obs_name(n)) {
+            Ok(())
+        } else {
+            Err(LibraryError::BadObsName(label.into()))
+        }
+    };
+    match step {
+        MacroStep::Action { action } => validate_action(label, action),
+        MacroStep::Delay { ms } => {
+            if *ms > MAX_MACRO_DELAY_MS {
+                return Err(LibraryError::BadMacro(label.into()));
+            }
+            Ok(())
+        }
+        MacroStep::ObsScene { scene } => obs_names(&[scene]),
+        MacroStep::ObsMute { input, .. } => obs_names(&[input]),
+        MacroStep::ObsVisibility { scene, source, .. } => obs_names(&[scene, source]),
+        MacroStep::ObsRecord { .. } | MacroStep::ObsStream { .. } => Ok(()),
+        MacroStep::VmMute { target, .. } => {
+            if target.index > VM_MAX_INDEX {
+                return Err(LibraryError::BadTarget(label.into()));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -364,6 +491,14 @@ mod tests {
     #[test]
     fn starter_is_valid() {
         Library::starter().validate().unwrap();
+    }
+
+    #[test]
+    fn switch_modes() {
+        assert!(SwitchMode::Toggle.apply(false));
+        assert!(!SwitchMode::Toggle.apply(true));
+        assert!(SwitchMode::On.apply(true));
+        assert!(!SwitchMode::Off.apply(true));
     }
 
     #[test]
@@ -434,5 +569,50 @@ mod tests {
         assert!(matches!(launch(" ", ""), Err(LibraryError::BadLaunch(_))));
         assert!(matches!(launch("x.exe", &"a".repeat(MAX_ARGUMENTS_CHARS + 1)), Err(LibraryError::BadLaunch(_))));
         launch("notepad.exe", r#""C:\notes\to do.txt""#).unwrap();
+
+        let focus = |program: &str, title: &str| {
+            let mut c = button("A");
+            c.kind = ControlKind::Button { action: Action::Focus { program: program.into(), title: title.into() } };
+            lib(vec![c]).validate()
+        };
+        assert!(matches!(focus(" ", ""), Err(LibraryError::BadFocus(_))));
+        assert!(matches!(focus("", &"a".repeat(MAX_TITLE_CHARS + 1)), Err(LibraryError::BadFocus(_))));
+        focus("chrome.exe", "").unwrap();
+        focus("", "Discord").unwrap();
+
+        let mac = |steps: Vec<MacroStep>| {
+            let mut c = button("A");
+            c.kind = ControlKind::Macro { steps };
+            lib(vec![c]).validate()
+        };
+        let hotkey = MacroStep::Action { action: Action::Hotkey { modifiers: vec![], key: "A".into() } };
+        assert!(matches!(mac(vec![]), Err(LibraryError::BadMacro(_))));
+        assert!(matches!(mac(vec![hotkey.clone(); MAX_MACRO_STEPS + 1]), Err(LibraryError::BadMacro(_))));
+        assert!(matches!(mac(vec![MacroStep::Delay { ms: MAX_MACRO_DELAY_MS + 1 }]), Err(LibraryError::BadMacro(_))));
+        assert!(matches!(
+            mac(vec![MacroStep::Action { action: Action::Hotkey { modifiers: vec![], key: "Nope".into() } }]),
+            Err(LibraryError::UnknownKey(_))
+        ));
+        assert!(matches!(mac(vec![MacroStep::ObsScene { scene: " ".into() }]), Err(LibraryError::BadObsName(_))));
+        assert!(matches!(
+            mac(vec![MacroStep::VmMute { target: VmTarget::bus(8), mode: SwitchMode::On }]),
+            Err(LibraryError::BadTarget(_))
+        ));
+        mac(vec![
+            hotkey,
+            MacroStep::Delay { ms: 500 },
+            MacroStep::ObsScene { scene: "BRB".into() },
+            MacroStep::ObsMute { input: "Mic/Aux".into(), mode: SwitchMode::On },
+            MacroStep::ObsRecord { mode: SwitchMode::Off },
+        ])
+        .unwrap();
+
+        // `program` and `title` may each be left out.
+        let action: Action = serde_json::from_str(r#"{"type":"focus","title":"Spotify"}"#).unwrap();
+        assert_eq!(action, Action::Focus { program: String::new(), title: "Spotify".into() });
+        assert_eq!(
+            serde_json::to_value(&action).unwrap(),
+            serde_json::json!({ "type": "focus", "program": "", "title": "Spotify" })
+        );
     }
 }

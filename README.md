@@ -7,6 +7,8 @@ A Stream Deck–style controller for Windows. Create controls on your PC, then p
 **Controls** are made in the desktop app:
 - **Button:** presses a hotkey, meaning modifiers (Ctrl, Alt, Shift, Win) plus one key. Media and volume keys are included.
 - **Program launcher:** runs a program on the PC with the arguments you give it, optionally in a chosen folder. It also opens documents, shortcuts and URLs.
+- **Macro:** runs several steps in order with one tap: hotkeys, program launches, window switches, waits, OBS scene, record, stream, mute and show/hide steps, and Voicemeeter mutes. Mute, record and show/hide steps can turn something on, off, or over. The tile shows a spinner while steps after a wait are still running.
+- **Window switcher:** brings a window to the front, restoring it if minimized. Pick an open window, or match one by its program and part of its title. Tapping again while it is in front moves on to the next matching window.
 - **Voicemeeter channel strip:** a gain fader for an input strip or output bus, with mute, solo, mono and routing buttons (A1–A5, B1–B3 as your edition has them) and an optional level meter.
 - **Voicemeeter mute:** toggles a strip's or bus's mute.
 - **Voicemeeter level meter:** shows a strip's or bus's level.
@@ -19,7 +21,7 @@ Voicemeeter controls stay in sync both ways: moving a slider in the Voicemeeter 
 
 OBS controls need OBS Studio 28 or later with its WebSocket server on (**Tools → WebSocket Server Settings**). Turn on **Connect to OBS** on the desktop app's **OBS** page and enter the port and password from OBS's **Show Connect Info**. The password is stored encrypted for your Windows account.
 
-**Widgets** are placed on the phone. Long-press an empty spot or tap the pencil to edit. Then drag widgets on a snap grid, resize them from the corner, add pages, and pick controls from **Add widget**. Each phone has its own arrangement, and the PC stores it.
+**Widgets** are placed on the phone. Long-press an empty spot or tap the pencil to edit. Then drag widgets on a snap grid, resize them from the corner, add pages, and pick controls from **Add widget**. **New folder** adds a folder: tap a widget to move it into one, and tap the folder to open, rename or recolor it. Folders can hold folders. On the deck, tapping a folder opens its pages, and the back button (or the back gesture) returns. Each phone has its own arrangement, and the PC stores it.
 
 ## Layout of this repository
 
@@ -69,6 +71,19 @@ OBS controls need OBS Studio 28 or later with its WebSocket server on (**Tools �
 - Its data is in `%APPDATA%\RelayDeck`. Set `RELAYDECK_DATA_DIR` to use another folder.
 - Its logs are in `%LOCALAPPDATA%\RelayDeck\logs`.
 - Windows Firewall may ask to allow it on private networks the first time it runs. Allow it, or phones can't connect.
+
+## Build script
+
+`scripts\build.ps1` builds the core, the desktop app (with the core next to it) and the Android APK, and prints where each one ended up.
+
+```powershell
+.\scripts\build.ps1                      # everything, release
+.\scripts\build.ps1 desktop -Mode debug  # the core and the desktop app, debug
+.\scripts\build.ps1 mobile -Install      # the APK, installed on the connected phone
+```
+
+- Targets are `all` (the default), `core`, `desktop` and `mobile`. Several can be given, separated by commas.
+- Building the core or the desktop app stops a running Relay Deck first, because it locks the files being replaced.
 
 ## Windows installer
 

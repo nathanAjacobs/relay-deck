@@ -10,11 +10,13 @@ pub mod keys;
 pub mod library;
 pub mod wire;
 
-pub use arrangement::{Arrangement, ArrangementError, Page, Widget};
-pub use library::{Action, Control, ControlKind, Library, LibraryError, Modifier, VmChannelKind, VmParam, VmTarget};
+pub use arrangement::{Arrangement, ArrangementError, Folder, Page, Widget};
+pub use library::{
+    Action, Control, ControlKind, Library, LibraryError, MacroStep, Modifier, SwitchMode, VmChannelKind, VmParam, VmTarget,
+};
 
 /// Protocol version spoken over the network and advertised over mDNS.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// Version of the `relaydeck://pair` URI in pairing QR codes.
 pub const PAIR_URI_VERSION: u32 = 1;

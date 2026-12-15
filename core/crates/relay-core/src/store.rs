@@ -176,9 +176,10 @@ fn migrate(legacy: LegacyLayout) -> Option<(Library, Arrangement)> {
         pages: vec![Page {
             widgets: buttons
                 .iter()
-                .map(|b| Widget { id: Uuid::new_v4(), control_id: b.id, col: b.col, row: b.row, width: 1, height: 1 })
+                .map(|b| Widget::control(b.id, b.col, b.row, 1, 1))
                 .collect(),
         }],
+        folders: vec![],
     };
     (library.validate().is_ok() && template.validate().is_ok()).then_some((library, template))
 }
@@ -326,7 +327,7 @@ mod tests {
         let template = arrangements.template.clone().unwrap();
         assert_eq!((template.cols, template.rows), (3, 2));
         let mute = &template.pages[0].widgets[1];
-        assert_eq!((mute.control_id, mute.col, mute.row), (library.controls[1].id, 2, 1));
+        assert_eq!((mute.control_id, mute.col, mute.row), (Some(library.controls[1].id), 2, 1));
 
         // The migration is saved, and the old file kept aside.
         assert!(!dir.join(LEGACY_LAYOUT_FILE).exists());

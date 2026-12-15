@@ -60,6 +60,24 @@
       "label": "Webcam",
       "color": "#14B8A6",
       "kind": { "type": "obsVisibility", "scene": "Gameplay", "source": "Webcam" }
+    },
+    {
+      "id": "8293a4b5-c6d7-4e85-b9a0-b1c2d3e4f5a7",
+      "label": "Be right back",
+      "color": "#F97316",
+      "kind": {
+        "type": "macro",
+        "steps": [
+          { "type": "obsScene", "scene": "BRB" },
+          { "type": "obsMute", "input": "Mic/Aux", "mode": "on" },
+          { "type": "vmMute", "target": { "kind": "strip", "index": 0 }, "mode": "toggle" },
+          { "type": "delay", "ms": 500 },
+          { "type": "action", "action": { "type": "hotkey", "modifiers": ["ctrl"], "key": "M" } },
+          { "type": "obsVisibility", "scene": "BRB", "source": "Timer", "mode": "off" },
+          { "type": "obsRecord", "mode": "off" },
+          { "type": "obsStream", "mode": "toggle" }
+        ]
+      }
     }
   ]
 }

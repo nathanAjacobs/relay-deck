@@ -202,11 +202,20 @@ class CoreController extends ChangeNotifier {
   String defaultLabel(ControlKind kind) => switch (kind) {
     ButtonKind(action: HotkeyAction()) => 'New hotkey',
     ButtonKind(action: LaunchAction()) => 'New program',
+    ButtonKind(action: FocusAction(:final program, :final title)) => switch ((program.trim(), title.trim())) {
+      (_, final t) when t.isNotEmpty => t,
+      ('', _) => 'New window',
+      _ => () {
+        final name = (FocusAction(program: program)).programName;
+        return name.toLowerCase().endsWith('.exe') ? name.substring(0, name.length - 4) : name;
+      }(),
+    },
     ObsSceneKind(:final scene) => scene,
     ObsRecordKind() => 'Record',
     ObsStreamKind() => 'Go live',
     ObsMuteKind(:final input) => '$input mute',
     ObsVisibilityKind(:final source) => source,
+    MacroKind() => 'New macro',
     VmKind(:final target) => () {
       final channel = audio.channel(target);
       final name = channel == null ? '$target' : (channel.label.isEmpty ? channel.name : channel.label);
@@ -265,6 +274,16 @@ class CoreController extends ChangeNotifier {
   }
 
   Future<void> test(ButtonAction action) => _call(IpcMethods.testButton, {'action': action.toJson()});
+
+  /// Runs a macro's steps on this PC; completes when the last has run.
+  Future<void> testMacro(List<MacroStep> steps) =>
+      _call(IpcMethods.testMacro, {'steps': [for (final s in steps) s.toJson()]});
+
+  /// The windows open on this PC, front first, for a focus button to pick.
+  Future<List<WindowInfo>> listWindows() async {
+    final windows = (await _call(IpcMethods.listWindows) as Map<String, dynamic>)['windows'] as List;
+    return [for (final w in windows) WindowInfo.fromJson(w as Map<String, dynamic>)];
+  }
 
   // ------------------------------------------------------------ devices
 

@@ -28,13 +28,41 @@ void main() {
         'OBS streaming',
         'OBS mute "Desktop Audio"',
         'OBS show/hide "Webcam" in "Gameplay"',
+        'Switch OBS to "BRB", then 7 more',
       ]);
-      expect([for (final c in library.controls) c.hasMeter], [false, false, true, false, true, false, false, false, false, false]);
+      expect([for (final c in library.controls) c.hasMeter], [false, false, true, false, true, false, false, false, false, false, false]);
       final launch = (library.controls[1].kind as ButtonKind).action as LaunchAction;
       expect(launch.programName, 'notepad.exe');
       expect(const LaunchAction(program: 'https://example.com/a').programName, 'https://example.com/a');
       expect(ButtonAction.fromJson({'type': 'launch', 'program': 'notepad'}), const LaunchAction(program: 'notepad'));
+      expect(ButtonAction.fromJson({'type': 'focus', 'title': 'Spotify'}), const FocusAction(title: 'Spotify'));
+      expect(const FocusAction(program: r'"C:\Apps\obs64.exe"', title: 'OBS').describe(), 'Bring "OBS" (obs64.exe) to the front');
+      expect(const FocusAction().isComplete, isFalse);
+      const focus = FocusAction(program: 'Discord.exe');
+      expect(focus.describe(), 'Bring Discord.exe to the front');
+      expect(ButtonAction.fromJson(focus.toJson()), focus);
+      expect(const WindowInfo(title: 'x', path: r'C:\Apps\obs64.exe').programName, 'obs64.exe');
       expect([for (final c in library.controls) c.kind is ObsKind].where((o) => o), hasLength(5));
+
+      final macro = library.controls.last.kind as MacroKind;
+      expect([for (final s in macro.steps) s.describe()], [
+        'Switch OBS to "BRB"',
+        'Mute OBS "Mic/Aux"',
+        'Mute/unmute Strip 1',
+        'Wait 500 ms',
+        'Ctrl + M',
+        'Hide "Timer" in "BRB"',
+        'Stop recording',
+        'Start or stop streaming',
+      ]);
+      expect(macro.isComplete, isTrue);
+      expect(macro.hasHotkey, isTrue);
+      expect(MacroStep.fromJson(macro.steps[1].toJson()), macro.steps[1]);
+      expect(macro.steps[1] == const ObsMuteStep('Mic/Aux'), isFalse);
+      expect(const MacroKind([]).isComplete, isFalse);
+      expect(const MacroKind([ActionStep(LaunchAction(program: ' '))]).isComplete, isFalse);
+      expect(DelayStep.formatDelay(1500), '1.5 s');
+      expect(DelayStep.formatDelay(2000), '2 s');
     });
 
     test('arrangement', () {
@@ -42,6 +70,11 @@ void main() {
       final a = Arrangement.fromJson(json);
       expect(deep.equals(a.toJson(), json), isTrue);
       expect(a.pageOf('aaaaaaaa-0000-4000-8000-000000000004'), 1);
+      final opener = a.pages[1].widgets.last;
+      expect((opener.controlId, opener.folderId), (null, 'ffffffff-0000-4000-8000-000000000001'));
+      final stream = a.folder(opener.folderId!)!;
+      expect((stream.name, stream.widgetCount), ('Stream', 2));
+      expect(a.view(stream.id).pages, same(stream.pages));
     });
 
     test('net messages', () {
@@ -50,6 +83,13 @@ void main() {
         expect(msg.type, m['type']);
         expect(deep.equals(msg.toJson(), m), isTrue, reason: '${msg.toJson()} != $m');
       }
+    });
+
+    test('protocol version matches the core', () {
+      // The core's own fixture test checks this same value, so a bump on one
+      // side only fails here instead of at pairing time.
+      final hello = (fixture('net_messages.json') as List).firstWhere((m) => m['type'] == 'serverHello');
+      expect(protocolVersion, hello['protocolVersion']);
     });
 
     test('ipc state snapshot', () {
@@ -127,6 +167,51 @@ void main() {
       expect(a.removePage(0)!.pages.single.widgets, isEmpty);
       expect(a.retainControls({}).pages[0].widgets, isEmpty);
       expect(a.retainControls({c.id}).pages[0].widgets, hasLength(1));
+    });
+
+    test('folders hold widgets, nest, move and vanish with their widget', () {
+      final c = control(button);
+      var a = const Arrangement(version: 1, cols: 3, rows: 3, pages: [ArrangementPage()]).place(c)!.$1;
+      final (withTools, page, tools) = a.addFolder(name: 'Tools', color: '#F59E0B')!;
+      a = withTools;
+      expect(page, 0);
+      final toolsWidget = a.pages[0].widgets.last;
+      expect(toolsWidget.folderId, tools);
+      expect(a.folder(tools)!.pages, hasLength(1));
+
+      // A control added inside the folder lands on its pages only.
+      final inside = a.view(tools).place(control(button))!;
+      a = a.withPages(tools, inside.$1.pages);
+      expect(a.pages[0].widgets, hasLength(2));
+      expect(a.folder(tools)!.widgetCount, 1);
+
+      // Nested: a folder in the folder.
+      final (nested, _, sub) = a.addFolder(name: 'Sub', color: '#000000', inFolder: tools)!;
+      a = nested;
+      expect(a.folders.map((f) => f.name), ['Tools', 'Sub']);
+
+      // Moving the deck's button into Sub, then back out.
+      final buttonWidget = a.pages[0].widgets.first;
+      final (inSub, _) = a.moveWidget(buttonWidget, toFolder: sub)!;
+      expect(inSub.pages[0].widgets.map((w) => w.id), [toolsWidget.id]);
+      expect(inSub.folder(sub)!.widgetCount, 1);
+      final (back, _) = inSub.moveWidget(buttonWidget, fromFolder: sub)!;
+      expect(back.pages[0].widgets.map((w) => w.id), contains(buttonWidget.id));
+
+      // A folder cannot go into itself or a folder inside it.
+      expect(a.canMoveInto(toolsWidget, sub), isFalse);
+      expect(a.moveWidget(toolsWidget, toFolder: tools), isNull);
+      expect(a.canMoveInto(toolsWidget, null), isTrue);
+
+      // Removing a folder's widget drops it and everything inside.
+      final gone = a.withPages(null, a.remove(toolsWidget.id).pages);
+      expect(gone.folders, isEmpty);
+
+      // Deleted controls leave folders too; resizing reaches folder pages.
+      expect(a.retainControls({c.id}).folder(tools)!.widgetCount, 1, reason: 'only Sub is left');
+      final resized = a.resized(2, 2);
+      expect(resized.folders, hasLength(2));
+      expect(Arrangement.fromJson(a.toJson()).toJson(), a.toJson());
     });
   });
 

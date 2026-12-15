@@ -12,7 +12,23 @@
     },
     {
       "widgets": [
-        { "id": "aaaaaaaa-0000-4000-8000-000000000004", "controlId": "2c3d4e5f-6071-4829-93a4-b5c6d7e8f9a0", "col": 3, "row": 4, "width": 1, "height": 2 }
+        { "id": "aaaaaaaa-0000-4000-8000-000000000004", "controlId": "2c3d4e5f-6071-4829-93a4-b5c6d7e8f9a0", "col": 3, "row": 4, "width": 1, "height": 2 },
+        { "id": "aaaaaaaa-0000-4000-8000-000000000005", "folderId": "ffffffff-0000-4000-8000-000000000001", "col": 0, "row": 0, "width": 1, "height": 1 }
+      ]
+    }
+  ],
+  "folders": [
+    {
+      "id": "ffffffff-0000-4000-8000-000000000001",
+      "name": "Stream",
+      "color": "#8B5CF6",
+      "pages": [
+        {
+          "widgets": [
+            { "id": "aaaaaaaa-0000-4000-8000-000000000006", "controlId": "3d4e5f60-7182-4930-a4b5-c6d7e8f9a0b1", "col": 0, "row": 0, "width": 1, "height": 1 },
+            { "id": "aaaaaaaa-0000-4000-8000-000000000007", "controlId": "4e5f6071-8293-4a41-b5c6-d7e8f9a0b1c2", "col": 1, "row": 0, "width": 1, "height": 1 }
+          ]
+        }
       ]
     }
   ]

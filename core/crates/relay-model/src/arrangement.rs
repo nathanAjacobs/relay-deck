@@ -1,11 +1,13 @@
 //! Where one phone has placed controls: pages of a snap grid, like widgets on
-//! an Android home screen. Each paired phone has its own arrangement, stored
-//! on the PC and edited on the phone.
+//! an Android home screen, and folders that open pages of their own. Each
+//! paired phone has its own arrangement, stored on the PC and edited on the
+//! phone.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+use crate::library::{is_hex_color, MAX_LABEL_CHARS};
 use crate::Library;
 
 pub const MIN_COLS: u8 = 2;
@@ -15,6 +17,7 @@ pub const MAX_ROWS: u8 = 12;
 pub const MAX_PAGES: usize = 10;
 pub const DEFAULT_COLS: u8 = 4;
 pub const DEFAULT_ROWS: u8 = 6;
+pub const MAX_FOLDERS: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +27,21 @@ pub struct Arrangement {
     pub cols: u8,
     pub rows: u8,
     pub pages: Vec<Page>,
+    /// Folders, each placed by exactly one widget, on the pages above or in
+    /// another folder. Their pages share the grid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<Folder>,
+}
+
+/// A widget that opens pages of its own, like a folder on a home screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Folder {
+    pub id: Uuid,
+    pub name: String,
+    /// `#RRGGBB`.
+    pub color: String,
+    pub pages: Vec<Page>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,12 +50,16 @@ pub struct Page {
     pub widgets: Vec<Widget>,
 }
 
-/// A control placed on a page. The same control may be placed more than once.
+/// A control or a folder placed on a page: exactly one of `control_id` and
+/// `folder_id` is set. The same control may be placed more than once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Widget {
     pub id: Uuid,
-    pub control_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<Uuid>,
     pub col: u8,
     pub row: u8,
     pub width: u8,
@@ -56,9 +78,27 @@ pub enum ArrangementError {
     Overlap(usize),
     #[error("two widgets share the id {0}")]
     DuplicateId(Uuid),
+    #[error("widget {0} must show either a control or a folder")]
+    BadWidget(Uuid),
+    #[error("there can be at most {MAX_FOLDERS} folders")]
+    TooManyFolders,
+    #[error("folder {0} needs a name of at most {MAX_LABEL_CHARS} characters, a #RRGGBB color and 1 to {MAX_PAGES} pages")]
+    BadFolder(Uuid),
+    #[error("folder {0} must be placed exactly once, on the deck or in another folder")]
+    FolderPlacement(Uuid),
 }
 
 impl Widget {
+    /// A new widget showing a control.
+    pub fn control(control_id: Uuid, col: u8, row: u8, width: u8, height: u8) -> Self {
+        Widget { id: Uuid::new_v4(), control_id: Some(control_id), folder_id: None, col, row, width, height }
+    }
+
+    /// A new widget opening a folder.
+    pub fn folder(folder_id: Uuid, col: u8, row: u8, width: u8, height: u8) -> Self {
+        Widget { id: Uuid::new_v4(), control_id: None, folder_id: Some(folder_id), col, row, width, height }
+    }
+
     fn cells(&self) -> impl Iterator<Item = (u8, u8)> + '_ {
         (self.row..self.row + self.height).flat_map(move |r| (self.col..self.col + self.width).map(move |c| (r, c)))
     }
@@ -66,7 +106,7 @@ impl Widget {
 
 impl Arrangement {
     pub fn empty(cols: u8, rows: u8) -> Self {
-        Arrangement { version: 1, cols, rows, pages: vec![Page::default()] }
+        Arrangement { version: 1, cols, rows, pages: vec![Page::default()], folders: vec![] }
     }
 
     /// Places every control of `library` in order, each at its default size,
@@ -88,7 +128,7 @@ impl Arrangement {
         let (w, h) = (width.clamp(1, self.cols), height.clamp(1, self.rows));
         for page in 0..self.pages.len() {
             if let Some((col, row)) = self.first_free(page, w, h) {
-                self.pages[page].widgets.push(Widget { id: Uuid::new_v4(), control_id, col, row, width: w, height: h });
+                self.pages[page].widgets.push(Widget::control(control_id, col, row, w, h));
                 return true;
             }
         }
@@ -96,7 +136,7 @@ impl Arrangement {
             return false;
         }
         self.pages.push(Page::default());
-        self.pages.last_mut().unwrap().widgets.push(Widget { id: Uuid::new_v4(), control_id, col: 0, row: 0, width: w, height: h });
+        self.pages.last_mut().unwrap().widgets.push(Widget::control(control_id, 0, 0, w, h));
         true
     }
 
@@ -114,12 +154,19 @@ impl Arrangement {
         None
     }
 
-    /// Removes widgets whose control is not in `ids`. Returns whether any were removed.
+    /// Every page: the deck's, then each folder's.
+    fn all_pages(&self) -> impl Iterator<Item = &Page> {
+        self.pages.iter().chain(self.folders.iter().flat_map(|f| &f.pages))
+    }
+
+    /// Removes widgets whose control is not in `ids`; folders stay. Returns
+    /// whether any were removed.
     pub fn retain_controls(&mut self, ids: &HashSet<Uuid>) -> bool {
         let mut removed = false;
-        for page in &mut self.pages {
+        let pages = self.pages.iter_mut().chain(self.folders.iter_mut().flat_map(|f| &mut f.pages));
+        for page in pages {
             let before = page.widgets.len();
-            page.widgets.retain(|w| ids.contains(&w.control_id));
+            page.widgets.retain(|w| w.control_id.is_none_or(|id| ids.contains(&id)));
             removed |= page.widgets.len() != before;
         }
         removed
@@ -132,12 +179,43 @@ impl Arrangement {
         if self.pages.is_empty() || self.pages.len() > MAX_PAGES {
             return Err(ArrangementError::PageCount);
         }
+        if self.folders.len() > MAX_FOLDERS {
+            return Err(ArrangementError::TooManyFolders);
+        }
+        let mut folders = HashMap::new();
+        for f in &self.folders {
+            let ok = f.name.chars().count() <= MAX_LABEL_CHARS
+                && is_hex_color(&f.color)
+                && (1..=MAX_PAGES).contains(&f.pages.len());
+            if !ok || folders.insert(f.id, f).is_some() {
+                return Err(ArrangementError::BadFolder(f.id));
+            }
+        }
+        // Each folder is placed once, and only by a page reachable from the
+        // deck's, so folders form a tree hanging from the deck.
+        let mut placed = HashSet::new();
+        let mut reach: Vec<&[Page]> = vec![&self.pages];
+        while let Some(pages) = reach.pop() {
+            for folder_id in pages.iter().flat_map(|p| &p.widgets).filter_map(|w| w.folder_id) {
+                let folder = folders.get(&folder_id).ok_or(ArrangementError::FolderPlacement(folder_id))?;
+                if !placed.insert(folder_id) {
+                    return Err(ArrangementError::FolderPlacement(folder_id));
+                }
+                reach.push(&folder.pages);
+            }
+        }
+        if let Some(f) = self.folders.iter().find(|f| !placed.contains(&f.id)) {
+            return Err(ArrangementError::FolderPlacement(f.id));
+        }
         let mut ids = HashSet::new();
-        for (p, page) in self.pages.iter().enumerate() {
+        for (p, page) in self.all_pages().enumerate() {
             let mut cells = HashSet::new();
             for w in &page.widgets {
                 if !ids.insert(w.id) {
                     return Err(ArrangementError::DuplicateId(w.id));
+                }
+                if w.control_id.is_some() == w.folder_id.is_some() {
+                    return Err(ArrangementError::BadWidget(w.id));
                 }
                 let fits = w.width >= 1
                     && w.height >= 1
@@ -161,7 +239,11 @@ mod tests {
     use crate::{Control, ControlKind, VmTarget};
 
     fn widget(col: u8, row: u8, width: u8, height: u8) -> Widget {
-        Widget { id: Uuid::new_v4(), control_id: Uuid::new_v4(), col, row, width, height }
+        Widget::control(Uuid::new_v4(), col, row, width, height)
+    }
+
+    fn folder(name: &str, pages: Vec<Page>) -> Folder {
+        Folder { id: Uuid::new_v4(), name: name.into(), color: "#F59E0B".into(), pages }
     }
 
     #[test]
@@ -198,8 +280,61 @@ mod tests {
         let mut a = Arrangement::empty(4, 4);
         let keep = widget(0, 0, 1, 1);
         a.pages[0].widgets = vec![keep.clone(), widget(1, 0, 1, 1)];
-        assert!(a.retain_controls(&HashSet::from([keep.control_id])));
-        assert_eq!(a.pages[0].widgets, vec![keep]);
+        assert!(a.retain_controls(&HashSet::from([keep.control_id.unwrap()])));
+        assert_eq!(a.pages[0].widgets, vec![keep.clone()]);
+
+        // Inside folders too; folder widgets stay.
+        let f = folder("F", vec![Page { widgets: vec![keep.clone(), widget(1, 0, 1, 1)] }]);
+        let opener = Widget::folder(f.id, 1, 0, 1, 1);
+        a.pages[0].widgets.push(opener.clone());
+        a.folders.push(f);
+        assert!(a.retain_controls(&HashSet::from([keep.control_id.unwrap()])));
+        assert_eq!(a.pages[0].widgets, vec![keep.clone(), opener]);
+        assert_eq!(a.folders[0].pages[0].widgets, vec![keep]);
+    }
+
+    #[test]
+    fn folders_form_a_tree_from_the_deck() {
+        let inner = folder("Inner", vec![Page::default()]);
+        let outer = folder("Outer", vec![Page { widgets: vec![Widget::folder(inner.id, 0, 0, 1, 1), widget(1, 0, 1, 1)] }]);
+        let mut a = Arrangement::empty(4, 4);
+        a.pages[0].widgets.push(Widget::folder(outer.id, 0, 0, 1, 1));
+        a.folders = vec![outer.clone(), inner.clone()];
+        a.validate().unwrap();
+
+        // Folder pages are checked like the deck's.
+        let mut b = a.clone();
+        b.folders[0].pages[0].widgets.push(widget(1, 0, 1, 1));
+        assert_eq!(b.validate(), Err(ArrangementError::Overlap(1)));
+
+        // Placed twice, or not at all.
+        let mut b = a.clone();
+        b.pages[0].widgets.push(Widget::folder(inner.id, 1, 0, 1, 1));
+        assert_eq!(b.validate(), Err(ArrangementError::FolderPlacement(inner.id)));
+        let mut b = a.clone();
+        b.folders[0].pages[0].widgets.remove(0);
+        assert_eq!(b.validate(), Err(ArrangementError::FolderPlacement(inner.id)));
+
+        // A folder that only places itself is not reachable from the deck.
+        let mut b = a.clone();
+        b.folders[1].pages[0].widgets.push(Widget::folder(inner.id, 0, 0, 1, 1));
+        b.folders[0].pages[0].widgets.remove(0);
+        assert_eq!(b.validate(), Err(ArrangementError::FolderPlacement(inner.id)));
+
+        let mut b = a.clone();
+        b.pages[0].widgets.push(Widget::folder(Uuid::new_v4(), 1, 0, 1, 1));
+        assert!(matches!(b.validate(), Err(ArrangementError::FolderPlacement(_))));
+
+        let mut b = a.clone();
+        b.folders[1].pages.clear();
+        assert_eq!(b.validate(), Err(ArrangementError::BadFolder(inner.id)));
+        let mut b = a.clone();
+        b.folders[1].color = "orange".into();
+        assert_eq!(b.validate(), Err(ArrangementError::BadFolder(inner.id)));
+
+        let mut b = a;
+        b.pages[0].widgets[0].control_id = Some(Uuid::new_v4());
+        assert!(matches!(b.validate(), Err(ArrangementError::BadWidget(_))));
     }
 
     #[test]

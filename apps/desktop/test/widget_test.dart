@@ -45,6 +45,13 @@ class FakeCore implements CoreApi {
         library['version'] = (state['library']['version'] as int) + 1;
         state['library'] = library;
         return {'library': library};
+      case IpcMethods.listWindows:
+        return {
+          'windows': [
+            {'title': 'Inbox - Mail', 'path': r'C:\Program Files\WindowsApps\ApplicationFrameHost.exe'},
+            {'title': 'New Tab - Google Chrome', 'path': r'C:\Program Files\Google\Chrome\Application\chrome.exe'},
+          ],
+        };
       default:
         return null;
     }
@@ -84,7 +91,7 @@ class FakeFileSelector extends FileSelectorPlatform with MockPlatformInterfaceMi
 
 void main() {
   Future<CoreController> startApp(WidgetTester tester, FakeCore core) async {
-    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.physicalSize = const Size(1400, 1400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final controller = CoreController(connect: () async => core);
@@ -178,6 +185,115 @@ void main() {
     await tester.tap(find.text('Browse…').first);
     await tester.pumpAndSettle();
     expect((controller.selected!.kind as ButtonKind).action, isA<LaunchAction>().having((a) => a.program, 'program', r'C:\Games\Foo\foo.exe'));
+    controller.dispose();
+  });
+
+  testWidgets('a window switcher picks an open window or matches by program and title', (tester) async {
+    final core = FakeCore();
+    final controller = await startApp(tester, core);
+    FocusAction action() => (controller.selected!.kind as ButtonKind).action as FocusAction;
+
+    await tester.tap(find.text('Add control'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Window switcher'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a program, a title, or both.'), findsOneWidget);
+    expect(controller.selected!.label, 'New window');
+
+    // Picking a window takes its program; the label follows while it is the default.
+    await tester.tap(find.text('Pick an open window…'));
+    await tester.pumpAndSettle();
+    expect(core.calls, contains(IpcMethods.listWindows));
+    await tester.enterText(find.widgetWithText(TextField, 'Filter'), 'chrome');
+    await tester.pumpAndSettle();
+    expect(find.text('Inbox - Mail'), findsNothing);
+    await tester.tap(find.text('New Tab - Google Chrome'));
+    await tester.pumpAndSettle();
+    expect(action(), const FocusAction(program: 'chrome.exe'));
+    expect(controller.selected!.label, 'chrome');
+    expect(find.text('Bring chrome.exe to the front'), findsOneWidget);
+
+    // A store app is told apart by its title.
+    await tester.tap(find.text('Pick an open window…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Inbox - Mail'));
+    await tester.pumpAndSettle();
+    expect(action(), const FocusAction(title: 'Inbox - Mail'));
+
+    await tester.enterText(find.widgetWithText(TextField, 'Program'), 'olk');
+    await tester.pumpAndSettle();
+    expect(action(), const FocusAction(program: 'olk', title: 'Inbox - Mail'));
+
+    await tester.tap(find.text('Test'));
+    await tester.pumpAndSettle();
+    expect(core.calls, contains(IpcMethods.testButton));
+    controller.dispose();
+  });
+
+  testWidgets('a macro adds, edits, reorders and removes steps, then tests them', (tester) async {
+    final core = FakeCore();
+    final controller = await startApp(tester, core);
+    List<MacroStep> steps() => (controller.selected!.kind as MacroKind).steps;
+    Finder test() => find.widgetWithText(OutlinedButton, 'Test');
+    Future<void> addStep(String label) async {
+      await tester.tap(find.text('Add step'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.text('Switch OBS to "BRB", then 7 more'), findsOneWidget);
+
+    await tester.tap(find.text('Add control'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Macro'));
+    await tester.pumpAndSettle();
+    expect(controller.selected!.label, 'New macro');
+    expect(find.text('No steps yet. Add the first one below.'), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(test()).onPressed, isNull);
+
+    // A new step opens for editing.
+    await addStep('Wait');
+    expect(steps(), [const DelayStep(500)]);
+    await tester.enterText(find.widgetWithText(TextField, 'Wait'), '1.5');
+    await tester.pumpAndSettle();
+    expect(steps(), [const DelayStep(1500)]);
+    expect(find.text('Wait 1.5 s'), findsNWidgets(2), reason: 'on the step and as the control\'s description');
+    await tester.enterText(find.widgetWithText(TextField, 'Wait'), '61');
+    await tester.pumpAndSettle();
+    expect(find.text('Enter 0 to 60 seconds.'), findsOneWidget);
+    expect(steps(), [const DelayStep(1500)]);
+
+    await addStep('OBS: record');
+    expect(find.text('Start recording'), findsOneWidget);
+    await tester.tap(find.text('Stop'));
+    await tester.pumpAndSettle();
+    expect(steps(), [const DelayStep(1500), const ObsRecordStep(SwitchMode.off)]);
+
+    // Moving a step up swaps it with the one before.
+    await tester.tap(find.byTooltip('Move up').at(1));
+    await tester.pumpAndSettle();
+    expect(steps(), [const ObsRecordStep(SwitchMode.off), const DelayStep(1500)]);
+
+    await addStep('Run a program');
+    expect(tester.widget<OutlinedButton>(test()).onPressed, isNull, reason: 'the program is still empty');
+    await tester.tap(find.byTooltip('Remove step').last);
+    await tester.pumpAndSettle();
+    expect(steps(), hasLength(2));
+
+    await tester.tap(test());
+    await tester.pumpAndSettle();
+    expect(core.calls, contains(IpcMethods.testMacro));
+    expect(core.params[IpcMethods.testMacro], {
+      'steps': [
+        {'type': 'obsRecord', 'mode': 'off'},
+        {'type': 'delay', 'ms': 1500},
+      ],
+    });
+
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(controller.saved.controls.last.kind, isA<MacroKind>());
     controller.dispose();
   });
 

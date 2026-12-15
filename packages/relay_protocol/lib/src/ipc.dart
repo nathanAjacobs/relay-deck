@@ -14,11 +14,13 @@ abstract final class IpcMethods {
   static const getSupportedKeys = 'getSupportedKeys';
   static const saveLibrary = 'saveLibrary';
   static const testButton = 'testButton';
+  static const testMacro = 'testMacro';
   static const startPairing = 'startPairing';
   static const cancelPairing = 'cancelPairing';
   static const removeDevice = 'removeDevice';
   static const renameServer = 'renameServer';
   static const setObsSettings = 'setObsSettings';
+  static const listWindows = 'listWindows';
 }
 
 abstract final class IpcEvents {
@@ -323,6 +325,23 @@ class ObsSource {
   factory ObsSource.fromJson(Map<String, dynamic> j) => ObsSource(name: j['name'] as String, group: j['group'] as bool);
 
   Map<String, dynamic> toJson() => {'name': name, 'group': group};
+}
+
+/// One open window, from `listWindows`.
+class WindowInfo {
+  const WindowInfo({required this.title, required this.path});
+  final String title;
+
+  /// The executable's full path; empty if Windows would not say.
+  final String path;
+
+  /// The executable's file name, e.g. `chrome.exe`.
+  String get programName => path.substring(path.lastIndexOf(RegExp(r'[\\/]')) + 1);
+
+  factory WindowInfo.fromJson(Map<String, dynamic> j) =>
+      WindowInfo(title: j['title'] as String, path: j['path'] as String? ?? '');
+
+  Map<String, dynamic> toJson() => {'title': title, 'path': path};
 }
 
 /// One entry of `getSupportedKeys`.

@@ -6,19 +6,20 @@ use relay_input::ActionExecutor;
 use relay_model::arrangement::{DEFAULT_COLS, DEFAULT_ROWS};
 use relay_model::ipc::{
     events, methods, DeviceInfo, IpcEvent, RemoveDeviceParams, RenameServerParams, SaveLibraryParams, ServerInfo,
-    SetObsSettingsParams, StateSnapshot, TestButtonParams,
+    SetObsSettingsParams, StateSnapshot, TestButtonParams, TestMacroParams, WindowList,
 };
-use relay_model::library::{GAIN_MAX_DB, GAIN_MIN_DB};
+use relay_model::library::{validate_macro, GAIN_MAX_DB, GAIN_MIN_DB, MACRO_RUNNING};
 use relay_model::wire::ControlValues;
-use relay_model::{keys, Arrangement, ControlKind, Library, VmParam};
+use relay_model::{keys, Arrangement, ControlKind, Library, MacroStep, VmParam};
 use relay_net::{Host, NetConfig, NetEvent, NetHandle, PressError};
-use relay_obs::{Obs, ObsAction, ObsEvent, ObsWatch};
+use relay_obs::{Obs, ObsAction, ObsEvent, ObsWatch, SwitchMode};
 use relay_voicemeeter::{strip_params, Binding, Remote, VmEvent, Voicemeeter, Watch};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 
@@ -35,6 +36,10 @@ pub struct App {
     obs: Obs,
     net: OnceLock<NetHandle>,
     ipc_events: broadcast::Sender<IpcEvent>,
+    /// Ids of the macros running now.
+    running_macros: Mutex<HashSet<Uuid>>,
+    /// This app, for work that outlives a call (a macro's later steps).
+    me: Weak<App>,
 }
 
 /// What Voicemeeter must keep in sync for `library`.
@@ -102,7 +107,9 @@ impl App {
         }));
         obs.set_watch(obs_watch_for(&library));
 
-        let app = Arc::new(Self {
+        let app = Arc::new_cyclic(|me| Self {
+            running_macros: Mutex::default(),
+            me: me.clone(),
             library: RwLock::new(library),
             arrangements: Mutex::new(arrangements),
             devices: Mutex::new(devices),
@@ -289,6 +296,71 @@ impl App {
         Ok(library)
     }
 
+    /// Runs one macro step. Blocks: call it off the async runtime.
+    fn run_step(&self, step: &MacroStep) -> Result<(), String> {
+        match step {
+            MacroStep::Action { action } => self.executor.execute(action).map_err(|e| e.to_string()),
+            MacroStep::Delay { ms } => {
+                std::thread::sleep(Duration::from_millis(u64::from(*ms)));
+                Ok(())
+            }
+            MacroStep::ObsScene { scene } => self.obs.run(ObsAction::SetScene(scene.clone())),
+            MacroStep::ObsRecord { mode } => self.obs.run(ObsAction::Record(*mode)),
+            MacroStep::ObsStream { mode } => self.obs.run(ObsAction::Stream(*mode)),
+            MacroStep::ObsMute { input, mode } => self.obs.run(ObsAction::Mute(input.clone(), *mode)),
+            MacroStep::ObsVisibility { scene, source, mode } => {
+                self.obs.run(ObsAction::Visibility { scene: scene.clone(), source: source.clone(), mode: *mode })
+            }
+            MacroStep::VmMute { target, mode } => self.vm.switch(Binding::new(*target, VmParam::Mute), *mode),
+        }
+    }
+
+    /// Runs `steps` in order and stops at the first that fails. `first` is
+    /// the number of the first one, for the error.
+    fn run_steps(&self, steps: &[MacroStep], first: usize) -> Result<(), String> {
+        for (i, step) in steps.iter().enumerate() {
+            self.run_step(step).map_err(|e| format!("step {} failed: {e}", first + i))?;
+        }
+        Ok(())
+    }
+
+    /// Runs a macro control. The steps before its first wait run now, so
+    /// their error reaches the phone; the rest run in the background, while
+    /// the control's `running` value is 1. A macro that is still running
+    /// cannot be started again.
+    fn press_macro(&self, id: Uuid, steps: Vec<MacroStep>) -> Result<(), PressError> {
+        if !self.running_macros.lock().unwrap().insert(id) {
+            return Err(PressError::Failed("it is still running".into()));
+        }
+        let now = steps.iter().position(|s| matches!(s, MacroStep::Delay { .. })).unwrap_or(steps.len());
+        let result = self.run_steps(&steps[..now], 1);
+        let app = self.me.upgrade();
+        let (Ok(()), true, Some(app)) = (&result, now < steps.len(), app) else {
+            self.running_macros.lock().unwrap().remove(&id);
+            return result.map_err(PressError::Failed);
+        };
+        self.push_macro_running(id, true);
+        let spawned = std::thread::Builder::new().name("macro".into()).spawn(move || {
+            if let Err(e) = app.run_steps(&steps[now..], now + 1) {
+                tracing::warn!("macro {id}: {e}");
+            }
+            app.running_macros.lock().unwrap().remove(&id);
+            app.push_macro_running(id, false);
+        });
+        if let Err(e) = spawned {
+            self.running_macros.lock().unwrap().remove(&id);
+            self.push_macro_running(id, false);
+            return Err(PressError::Failed(e.to_string()));
+        }
+        Ok(())
+    }
+
+    fn push_macro_running(&self, id: Uuid, running: bool) {
+        let mut values = ControlValues::new();
+        values.entry(id).or_default().insert(MACRO_RUNNING.into(), if running { 1.0 } else { 0.0 });
+        self.net().push_control_state(self.vm.values().0, self.obs.available(), &values);
+    }
+
     pub fn remove_device(&self, device_id: Uuid) -> Result<(), String> {
         {
             let mut devices = self.devices.lock().unwrap();
@@ -378,6 +450,17 @@ impl relay_ipc::Handler for App {
                     .map_err(|e| e.to_string())?
                     .map_err(|e| e.to_string())?;
                 Ok(Value::Null)
+            }
+            methods::TEST_MACRO => {
+                let TestMacroParams { steps } = params(p)?;
+                validate_macro("the macro", &steps).map_err(|e| e.to_string())?;
+                let app = self.me.upgrade().ok_or("the core is shutting down")?;
+                tokio::task::spawn_blocking(move || app.run_steps(&steps, 1)).await.map_err(|e| e.to_string())??;
+                Ok(Value::Null)
+            }
+            methods::LIST_WINDOWS => {
+                let windows = tokio::task::spawn_blocking(relay_input::list_windows).await.map_err(|e| e.to_string())?;
+                Ok(json!(WindowList { windows }))
             }
             methods::START_PAIRING => Ok(json!(self.net().open_pairing())),
             methods::CANCEL_PAIRING => {
@@ -472,14 +555,16 @@ impl Host for App {
                 self.vm.toggle(Binding::new(target, param)).map_err(PressError::Failed)
             }
             (ControlKind::ObsScene { scene }, None) => self.obs.run(ObsAction::SetScene(scene)).map_err(PressError::Failed),
-            (ControlKind::ObsRecord, None) => self.obs.run(ObsAction::ToggleRecord).map_err(PressError::Failed),
-            (ControlKind::ObsStream, None) => self.obs.run(ObsAction::ToggleStream).map_err(PressError::Failed),
+            (ControlKind::ObsRecord, None) => self.obs.run(ObsAction::Record(SwitchMode::Toggle)).map_err(PressError::Failed),
+            (ControlKind::ObsStream, None) => self.obs.run(ObsAction::Stream(SwitchMode::Toggle)).map_err(PressError::Failed),
             (ControlKind::ObsMute { input }, None | Some("mute")) => {
-                self.obs.run(ObsAction::ToggleMute(input)).map_err(PressError::Failed)
+                self.obs.run(ObsAction::Mute(input, SwitchMode::Toggle)).map_err(PressError::Failed)
             }
-            (ControlKind::ObsVisibility { scene, source }, None | Some("visible")) => {
-                self.obs.run(ObsAction::ToggleVisibility { scene, source }).map_err(PressError::Failed)
-            }
+            (ControlKind::ObsVisibility { scene, source }, None | Some("visible")) => self
+                .obs
+                .run(ObsAction::Visibility { scene, source, mode: SwitchMode::Toggle })
+                .map_err(PressError::Failed),
+            (ControlKind::Macro { steps }, None) => self.press_macro(control_id, steps),
             _ => Err(PressError::NotPressable),
         }
     }
@@ -495,6 +580,9 @@ impl Host for App {
         let (available, mut values) = self.vm.values();
         let (obs_available, obs_values) = self.obs.values();
         values.extend(obs_values);
+        for id in self.running_macros.lock().unwrap().iter() {
+            values.entry(*id).or_default().insert(MACRO_RUNNING.into(), 1.0);
+        }
         (available, obs_available, values)
     }
 

@@ -34,26 +34,38 @@ class GridGeometry {
 
 /// One page of live widgets.
 class LivePage extends StatelessWidget {
-  const LivePage({super.key, required this.page, required this.library, required this.cols, required this.rows});
+  const LivePage({
+    super.key,
+    required this.page,
+    required this.arrangement,
+    required this.library,
+    required this.onOpenFolder,
+  });
   final ArrangementPage page;
+
+  /// For the grid size and the folders the page's widgets open.
+  final Arrangement arrangement;
   final ControlLibrary library;
-  final int cols;
-  final int rows;
+  final ValueChanged<DeckFolder> onOpenFolder;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, box) {
-        final g = GridGeometry(box.biggest, cols, rows);
+        final g = GridGeometry(box.biggest, arrangement.cols, arrangement.rows);
+        Widget? tile(PlacedWidget w) {
+          if (w.folderId case final id?) {
+            final folder = arrangement.folder(id);
+            return folder == null ? null : FolderTile(folder: folder, onOpen: () => onOpenFolder(folder));
+          }
+          final control = library.control(w.controlId!);
+          return control == null ? null : ControlTile(control: control);
+        }
+
         return Stack(
           children: [
             for (final w in page.widgets)
-              if (library.control(w.controlId) case final control?)
-                Positioned.fromRect(
-                  key: ValueKey(w.id),
-                  rect: g.widgetRect(w),
-                  child: ControlTile(control: control),
-                ),
+              if (tile(w) case final child?) Positioned.fromRect(key: ValueKey(w.id), rect: g.widgetRect(w), child: child),
           ],
         );
       },

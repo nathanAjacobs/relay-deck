@@ -120,6 +120,17 @@ async fn serve(fake: Fake, tcp: TcpStream) {
                 events.push(event("InputMuteStateChanged", json!({ "inputName": "Mic", "inputMuted": mic_muted })));
                 (true, json!({ "inputMuted": mic_muted }))
             }
+            "SetInputMute" => {
+                mic_muted = d["requestData"]["inputMuted"].as_bool().unwrap();
+                events.push(event("InputMuteStateChanged", json!({ "inputName": "Mic", "inputMuted": mic_muted })));
+                (true, Value::Null)
+            }
+            "StopRecord" => {
+                assert!(recording, "StopRecord while not recording");
+                recording = false;
+                events.push(event("RecordStateChanged", json!({ "outputActive": false, "outputState": "x" })));
+                (true, Value::Null)
+            }
             "ToggleRecord" => {
                 recording = !recording;
                 events.push(event("RecordStateChanged", json!({ "outputActive": recording, "outputState": "x" })));
@@ -258,15 +269,26 @@ async fn syncs_and_controls_obs() {
     assert_eq!(changed[&scene_game]["active"], 0.0);
     assert!(!changed.contains_key(&mic), "only changes are sent");
 
-    h.run(ObsAction::ToggleMute("Mic".into())).await.unwrap();
+    h.run(ObsAction::Mute("Mic".into(), SwitchMode::Toggle)).await.unwrap();
     h.wait(|e| matches!(e, ObsEvent::Values { values, .. } if values.get(&mic).is_some_and(|v| v["mute"] == 1.0)).then_some(()))
         .await;
-    h.run(ObsAction::ToggleRecord).await.unwrap();
+    h.run(ObsAction::Record(SwitchMode::Toggle)).await.unwrap();
     h.wait(|e| matches!(e, ObsEvent::Values { values, .. } if values.get(&rec).is_some_and(|v| v["active"] == 1.0)).then_some(()))
         .await;
 
+    // Starting what already runs sends nothing (the fake would refuse it);
+    // stopping it and setting a mute do.
+    h.run(ObsAction::Record(SwitchMode::On)).await.unwrap();
+    h.run(ObsAction::Record(SwitchMode::Off)).await.unwrap();
+    h.wait(|e| matches!(e, ObsEvent::Values { values, .. } if values.get(&rec).is_some_and(|v| v["active"] == 0.0)).then_some(()))
+        .await;
+    h.run(ObsAction::Record(SwitchMode::Off)).await.unwrap();
+    h.run(ObsAction::Mute("Mic".into(), SwitchMode::Off)).await.unwrap();
+    h.wait(|e| matches!(e, ObsEvent::Values { values, .. } if values.get(&mic).is_some_and(|v| v["mute"] == 0.0)).then_some(()))
+        .await;
+
     // Hiding and showing flips only that scene's item.
-    let toggle = |scene: &str, source: &str| ObsAction::ToggleVisibility { scene: scene.into(), source: source.into() };
+    let toggle = |scene: &str, source: &str| ObsAction::Visibility { scene: scene.into(), source: source.into(), mode: SwitchMode::Toggle };
     h.run(toggle("Game", "Alerts")).await.unwrap();
     let changed = h
         .wait(|e| match e {
@@ -292,7 +314,7 @@ async fn syncs_and_controls_obs() {
     h.obs.set_config(ObsConfig { enabled: false, ..config(port, Some("hunter2")) });
     h.wait(|e| matches!(e, ObsEvent::Values { available: false, .. }).then_some(())).await;
     h.status_where(|s| s.state == ObsState::Disabled && s.scenes.is_empty()).await;
-    assert_eq!(h.run(ObsAction::ToggleRecord).await.unwrap_err(), "OBS control is turned off");
+    assert_eq!(h.run(ObsAction::Record(SwitchMode::Toggle)).await.unwrap_err(), "OBS control is turned off");
     h.obs.shutdown();
 }
 
@@ -322,6 +344,6 @@ async fn reports_obs_not_running() {
     let s = h.status_where(|s| s.error.is_some()).await;
     assert_eq!(s.state, ObsState::Disconnected);
     assert!(!h.obs.available());
-    assert_eq!(h.run(ObsAction::ToggleStream).await.unwrap_err(), "OBS is not connected");
+    assert_eq!(h.run(ObsAction::Stream(SwitchMode::Toggle)).await.unwrap_err(), "OBS is not connected");
     h.obs.shutdown();
 }

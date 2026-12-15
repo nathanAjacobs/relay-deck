@@ -9,6 +9,7 @@ import 'package:relay_protocol/relay_protocol.dart';
 
 import '../state/core_controller.dart';
 import 'key_names.dart';
+import 'macro_editor.dart';
 
 /// Side panel that edits the selected control.
 class ControlPanel extends StatelessWidget {
@@ -77,6 +78,7 @@ class _EditorState extends State<_Editor> {
         Text(switch (kind) {
           ButtonKind(action: HotkeyAction()) => 'Hotkey',
           ButtonKind(action: LaunchAction()) => 'Program launcher',
+          ButtonKind(action: FocusAction()) => 'Window switcher',
           VmGainKind() => 'Voicemeeter channel strip',
           VmMuteKind() => 'Voicemeeter mute',
           VmMeterKind() => 'Voicemeeter level meter',
@@ -85,6 +87,7 @@ class _EditorState extends State<_Editor> {
           ObsStreamKind() => 'OBS stream',
           ObsMuteKind() => 'OBS mute',
           ObsVisibilityKind() => 'OBS show/hide source',
+          MacroKind() => 'Macro',
         }, style: text.titleLarge),
         const SizedBox(height: 16),
         TextField(
@@ -111,7 +114,11 @@ class _EditorState extends State<_Editor> {
         const SizedBox(height: 24),
         ...switch (kind) {
           ButtonKind(:final action) => [
-            Text(action is LaunchAction ? 'Program to run when tapped' : 'Shortcut to press when tapped', style: text.titleSmall),
+            Text(switch (action) {
+              HotkeyAction() => 'Shortcut to press when tapped',
+              LaunchAction() => 'Program to run when tapped',
+              FocusAction() => 'Window to bring to the front when tapped',
+            }, style: text.titleSmall),
             const SizedBox(height: 8),
             switch (action) {
               HotkeyAction() => HotkeyEditor(
@@ -122,6 +129,11 @@ class _EditorState extends State<_Editor> {
               LaunchAction() => LaunchEditor(
                 action: action,
                 onChanged: (a) => _update(c.copyWith(kind: ButtonKind(a))),
+              ),
+              FocusAction() => FocusEditor(
+                action: action,
+                listWindows: widget.controller.listWindows,
+                onChanged: (a) => _updateKind(c, ButtonKind(a)),
               ),
             },
           ],
@@ -219,6 +231,15 @@ class _EditorState extends State<_Editor> {
               'Sources inside groups are not listed; you can show and hide a whole group.',
             ),
           ],
+          MacroKind(:final steps) => [
+            Text('Steps to run when tapped', style: text.titleSmall),
+            const SizedBox(height: 8),
+            MacroEditor(
+              steps: steps,
+              controller: widget.controller,
+              onChanged: (s) => _update(c.copyWith(kind: MacroKind(s))),
+            ),
+          ],
           ObsRecordKind() => [_obsHint(context, 'Starts recording, or stops it. It lights up while OBS is recording.')],
           ObsStreamKind() => [
             _obsHint(
@@ -232,9 +253,16 @@ class _EditorState extends State<_Editor> {
           children: [
             if (kind case ButtonKind(:final action))
               OutlinedButton.icon(
-                onPressed: action is LaunchAction && action.program.trim().isEmpty
+                onPressed: (action is LaunchAction && action.program.trim().isEmpty) ||
+                        (action is FocusAction && !action.isComplete)
                     ? null
                     : () => _test(context, action),
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('Test'),
+              ),
+            if (kind case MacroKind())
+              OutlinedButton.icon(
+                onPressed: kind.isComplete ? () => _testMacro(context, kind) : null,
                 icon: const Icon(Icons.play_arrow),
                 label: const Text('Test'),
               ),
@@ -252,6 +280,10 @@ class _EditorState extends State<_Editor> {
           ButtonKind(action: HotkeyAction()) =>
             'Test presses the hotkey after 3 seconds, so you can switch to the window it is meant for.',
           ButtonKind(action: LaunchAction()) => 'Test runs the program on this PC now.',
+          ButtonKind(action: FocusAction()) => 'Test brings the window to the front now.',
+          MacroKind(:final hasHotkey) => hasHotkey
+              ? 'Test runs every step on this PC after 3 seconds, so you can switch to the window its hotkeys are meant for.'
+              : 'Test runs every step on this PC now.',
           _ => 'Deleting a control also removes it from every phone.',
         }, style: text.bodySmall),
       ],
@@ -267,6 +299,22 @@ class _EditorState extends State<_Editor> {
       style: Theme.of(context).textTheme.bodySmall,
     ),
   );
+
+  Future<void> _testMacro(BuildContext context, MacroKind kind) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (kind.hasHotkey) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Running the macro in 3 seconds…'), duration: Duration(seconds: 3)),
+      );
+      await Future<void>.delayed(const Duration(seconds: 3));
+    }
+    try {
+      await widget.controller.testMacro(kind.steps);
+      messenger.showSnackBar(const SnackBar(content: Text('The macro ran to the end.')));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Test failed: $e')));
+    }
+  }
 
   Future<void> _test(BuildContext context, ButtonAction action) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -566,6 +614,158 @@ class _LaunchEditorState extends State<LaunchEditor> {
           style: Theme.of(context).textTheme.bodySmall,
         ),
       ],
+    );
+  }
+}
+
+/// The window a focus button brings forward: picked from the open windows,
+/// or matched by program and title.
+class FocusEditor extends StatefulWidget {
+  const FocusEditor({super.key, required this.action, required this.listWindows, required this.onChanged});
+  final FocusAction action;
+  final Future<List<WindowInfo>> Function() listWindows;
+  final ValueChanged<FocusAction> onChanged;
+
+  @override
+  State<FocusEditor> createState() => _FocusEditorState();
+}
+
+class _FocusEditorState extends State<FocusEditor> {
+  late final _program = TextEditingController(text: widget.action.program);
+  late final _title = TextEditingController(text: widget.action.title);
+
+  @override
+  void dispose() {
+    _program.dispose();
+    _title.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pick() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final List<WindowInfo> windows;
+    try {
+      windows = await widget.listWindows();
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Could not list windows: $e')));
+      return;
+    }
+    if (!mounted) return;
+    final picked = await showDialog<WindowInfo>(
+      context: context,
+      builder: (context) => _WindowPickerDialog(windows: windows),
+    );
+    if (picked == null || !mounted) return;
+    // Store apps all run in ApplicationFrameHost, so only the title tells
+    // them apart. Otherwise the program is steadier than a title.
+    final name = picked.programName;
+    final byTitle = name.isEmpty || name.toLowerCase() == 'applicationframehost.exe';
+    final action = byTitle ? FocusAction(title: picked.title) : FocusAction(program: name);
+    _program.text = action.program;
+    _title.text = action.title;
+    widget.onChanged(action);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final a = widget.action;
+    final missing = !a.isComplete;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        OutlinedButton.icon(
+          onPressed: _pick,
+          icon: const Icon(Icons.web_asset),
+          label: const Text('Pick an open window…'),
+          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          controller: _program,
+          maxLength: maxPathChars,
+          decoration: InputDecoration(
+            labelText: 'Program',
+            hintText: 'chrome.exe',
+            helperText: 'Its executable name or full path. Leave empty to match any program.',
+            errorText: missing ? 'Enter a program, a title, or both.' : null,
+            border: const OutlineInputBorder(),
+          ),
+          onChanged: (v) => widget.onChanged(widget.action.copyWith(program: v)),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _title,
+          maxLength: maxTitleChars,
+          decoration: const InputDecoration(
+            labelText: 'Title contains (optional)',
+            hintText: 'Discord',
+            helperText: 'Part of the window title. Leave empty to match any title.',
+            border: OutlineInputBorder(),
+          ),
+          onChanged: (v) => widget.onChanged(widget.action.copyWith(title: v)),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Case does not matter. If the window is minimized it is restored. When several windows match, '
+          'tapping again while one is in front brings the next one forward. Windows run as administrator '
+          'may not come forward unless Relay Deck does too.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+}
+
+/// Lists the open windows to pick one, with a filter box.
+class _WindowPickerDialog extends StatefulWidget {
+  const _WindowPickerDialog({required this.windows});
+  final List<WindowInfo> windows;
+
+  @override
+  State<_WindowPickerDialog> createState() => _WindowPickerDialogState();
+}
+
+class _WindowPickerDialogState extends State<_WindowPickerDialog> {
+  var _filter = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final f = _filter.trim().toLowerCase();
+    final shown = [
+      for (final w in widget.windows)
+        if (f.isEmpty || w.title.toLowerCase().contains(f) || w.programName.toLowerCase().contains(f)) w,
+    ];
+    return AlertDialog(
+      title: const Text('Pick a window'),
+      content: SizedBox(
+        width: 480,
+        height: 420,
+        child: Column(
+          children: [
+            TextField(
+              autofocus: true,
+              decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Filter', border: OutlineInputBorder()),
+              onChanged: (v) => setState(() => _filter = v),
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: shown.isEmpty
+                  ? const Center(child: Text('No open windows match.'))
+                  : ListView(
+                      children: [
+                        for (final w in shown)
+                          ListTile(
+                            title: Text(w.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            subtitle: Text(w.programName.isEmpty ? 'Unknown program' : w.programName),
+                            onTap: () => Navigator.of(context).pop(w),
+                          ),
+                      ],
+                    ),
+            ),
+          ],
+        ),
+      ),
+      actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel'))],
     );
   }
 }

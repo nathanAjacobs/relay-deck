@@ -11,7 +11,7 @@
 
 use relay_model::ipc::{AudioChannel, AudioState, AudioStatus, VmEdition};
 use relay_model::wire::ControlValues;
-use relay_model::{VmChannelKind, VmParam, VmTarget};
+use relay_model::{SwitchMode, VmChannelKind, VmParam, VmTarget};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
@@ -162,7 +162,7 @@ enum Command {
     Watch(Watch),
     MeterDemand(HashSet<Uuid>),
     Set(Binding, f32),
-    Toggle(Binding, mpsc::Sender<Result<(), String>>),
+    Switch(Binding, SwitchMode, mpsc::Sender<Result<(), String>>),
     Stop,
 }
 
@@ -232,8 +232,13 @@ impl Voicemeeter {
 
     /// Flips an on/off parameter (mute, solo, routing) and waits for Voicemeeter to accept it.
     pub fn toggle(&self, binding: Binding) -> Result<(), String> {
+        self.switch(binding, SwitchMode::Toggle)
+    }
+
+    /// Turns an on/off parameter on, off or over, and waits for Voicemeeter to accept it.
+    pub fn switch(&self, binding: Binding, mode: SwitchMode) -> Result<(), String> {
         let (reply, result) = mpsc::channel();
-        self.tx.send(Command::Toggle(binding, reply)).map_err(|_| "Voicemeeter control stopped".to_string())?;
+        self.tx.send(Command::Switch(binding, mode, reply)).map_err(|_| "Voicemeeter control stopped".to_string())?;
         result.recv_timeout(TOGGLE_TIMEOUT).map_err(|_| "Voicemeeter did not answer".to_string())?
     }
 
@@ -391,8 +396,8 @@ impl Worker {
                 Some(p) => p.1 = value,
                 None => self.pending.push((binding, value)),
             },
-            Command::Toggle(binding, reply) => {
-                let _ = reply.send(self.toggle(binding));
+            Command::Switch(binding, mode, reply) => {
+                let _ = reply.send(self.switch(binding, mode));
             }
             Command::Stop => {}
         }
@@ -561,14 +566,14 @@ impl Worker {
         }
     }
 
-    fn toggle(&mut self, binding: Binding) -> Result<(), String> {
+    fn switch(&mut self, binding: Binding, mode: SwitchMode) -> Result<(), String> {
         if self.edition.is_none() {
             return Err("Voicemeeter is not running".into());
         }
         let param = binding.name();
         let remote = self.remote();
         let current = remote.get_float(&param).map_err(|e| e.to_string())?;
-        let next = if current >= 0.5 { 0.0 } else { 1.0 };
+        let next = if mode.apply(current >= 0.5) { 1.0 } else { 0.0 };
         remote.set_float(&param, next).map_err(|e| e.to_string())
     }
 }
@@ -683,6 +688,10 @@ mod tests {
 
         vm.toggle(Binding::new(VmTarget::bus(1), VmParam::Mute)).unwrap();
         assert_eq!(next_values(&rx), (true, one(mute, "mute", 0.0)));
+        vm.switch(Binding::new(VmTarget::bus(1), VmParam::Mute), SwitchMode::On).unwrap();
+        assert_eq!(next_values(&rx), (true, one(mute, "mute", 1.0)));
+        vm.switch(Binding::new(VmTarget::bus(1), VmParam::Mute), SwitchMode::On).unwrap();
+        assert_eq!(vm.values().1[&mute]["mute"], 1.0, "turning on what is on keeps it on");
 
         // Voicemeeter closes.
         fake.0.lock().unwrap().running = None;
